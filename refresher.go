@@ -1,10 +1,14 @@
 package zdash
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"hash/fnv"
 	"log"
 	"net/http"
+	"strconv"
+	"strings"
 	"sync"
 	"time"
 )
@@ -248,6 +252,56 @@ func errBody(msg string) []byte {
 	return b
 }
 
+// timestampKey is the JSON member every producer stamps into its body. The
+// value changes on every refresh even when the underlying data does not, so
+// the ETag hash skips it.
+var timestampKey = []byte(`"timestamp_ms":`)
+
+// etagFor renders a strong ETag for a cached body, ignoring the volatile
+// timestamp_ms value. Hashing the timestamp would make every response unique
+// and defeat conditional requests, which are what keep an idle dashboard
+// from re-downloading unchanged payloads every poll.
+func etagFor(body []byte) string {
+	h := fnv.New64a()
+	for {
+		i := bytes.Index(body, timestampKey)
+		if i < 0 {
+			_, _ = h.Write(body)
+			break
+		}
+		_, _ = h.Write(body[:i+len(timestampKey)])
+		body = body[i+len(timestampKey):]
+		j := 0
+		for j < len(body) && body[j] >= '0' && body[j] <= '9' {
+			j++
+		}
+		// Skip the number only when it ends where a JSON number member
+		// would (a comma or closing brace). Anything else — a quoted value,
+		// a different layout — is hashed verbatim so no real content can be
+		// silently excluded from the hash.
+		if j > 0 && j < len(body) && (body[j] == ',' || body[j] == '}') {
+			body = body[j:]
+		}
+	}
+	return `"` + strconv.FormatUint(h.Sum64(), 16) + `"`
+}
+
+// etagMatches reports whether an If-None-Match header value covers etag.
+// Both strong and weak comparisons are accepted because a 304 only has to
+// prove content equivalence.
+func etagMatches(header, etag string) bool {
+	for cand := range strings.SplitSeq(header, ",") {
+		cand = strings.TrimSpace(cand)
+		if cand == "" {
+			continue
+		}
+		if cand == "*" || cand == etag || strings.TrimPrefix(cand, "W/") == etag {
+			return true
+		}
+	}
+	return false
+}
+
 // serveRefresh is the shared handler body of every API endpoint: serve the
 // (possibly freshly refreshed) cached JSON for key.
 func serveRefresh(w http.ResponseWriter, r *http.Request, key string) {
@@ -256,8 +310,22 @@ func serveRefresh(w http.ResponseWriter, r *http.Request, key string) {
 		return
 	}
 	body, status := cache.get(r.Context(), key)
-	w.Header().Set("Content-Type", "application/json")
-	w.Header().Set("Cache-Control", "no-store")
+	h := w.Header()
+	h.Set("Content-Type", "application/json")
+	// no-cache (rather than no-store) keeps the browser able to revalidate:
+	// it stores the body and asks "still current?" with If-None-Match, and
+	// an unchanged endpoint answers 304 with no body at all.
+	h.Set("Cache-Control", "no-cache")
+	// Only successful payloads are revalidatable. An error body must reach
+	// the dashboard every poll so a broken endpoint cannot look "unchanged".
+	if status == http.StatusOK {
+		etag := etagFor(body)
+		h.Set("ETag", etag)
+		if etagMatches(r.Header.Get("If-None-Match"), etag) {
+			w.WriteHeader(http.StatusNotModified)
+			return
+		}
+	}
 	w.WriteHeader(status)
 	_, _ = w.Write(body)
 }

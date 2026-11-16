@@ -217,6 +217,11 @@ func (g *idleGate) trySleep() {
 		g.sess = nil
 	}
 	if g.sleeping || g.conns.Load() != 0 {
+		// A connection is (or just became) live, so the gate must stay
+		// awake — but the session cap that conn arrived under was just
+		// cancelled above and will never fire again. Re-arm it, otherwise
+		// a forgetful client could hold the process awake indefinitely.
+		g.armSessionLocked()
 		return
 	}
 	g.sleeping = true

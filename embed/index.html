@@ -1,10 +1,23 @@
 <!DOCTYPE html>
-<html lang="en" data-theme="dark">
+<html lang="en">
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <meta name="color-scheme" content="dark light">
 <title>zDash — System &amp; ZFS Dashboard</title>
+<script>
+/* Resolve the theme before the first paint: a saved choice wins, otherwise
+   follow the OS preference. Without this the page flashes the light theme
+   and then repaints once the dashboard script runs at the end of <body>. */
+(function () {
+  var t = null;
+  try { t = localStorage.getItem('zdash-theme'); } catch (e) { /* private mode */ }
+  if (t !== 'dark' && t !== 'light') {
+    t = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+  }
+  document.documentElement.setAttribute('data-theme', t);
+})();
+</script>
 <style>
 
 /* ════════════════════════════════════════════════════════════
@@ -25,6 +38,7 @@
   --glass: rgba(255,255,255,0.62);
   --glass-2: rgba(255,255,255,0.40);
   --glass-hover: rgba(255,255,255,0.82);
+  --glass-solid: rgba(247,251,255,0.94);
   --blur: 18px;
   --line: rgba(3,105,161,0.13);
   --line-strong: rgba(3,105,161,0.30);
@@ -106,6 +120,7 @@
   --glass: rgba(13,28,44,0.58);
   --glass-2: rgba(11,24,38,0.38);
   --glass-hover: rgba(22,44,66,0.70);
+  --glass-solid: rgba(12,25,40,0.94);
   --blur: 20px;
   --line: rgba(125,190,255,0.12);
   --line-strong: rgba(125,190,255,0.30);
@@ -173,7 +188,14 @@
 * { box-sizing: border-box; margin: 0; padding: 0; }
 [hidden] { display: none !important; }
 
-html, body { background: var(--grad-bg); background-attachment: fixed; }
+html { background: var(--bg-0); }
+/* The gradient lives on a fixed pseudo-element instead of
+   background-attachment:fixed, which forces a full-viewport repaint on every
+   scroll frame in Firefox. A fixed layer is composited once. */
+body::before {
+  content: ""; position: fixed; inset: 0; z-index: -1; pointer-events: none;
+  background: var(--grad-bg);
+}
 body {
   font-family: var(--font-ui);
   color: var(--text);
@@ -181,7 +203,6 @@ body {
   line-height: 1.55;
   letter-spacing: 0.005em;
   -webkit-font-smoothing: antialiased;
-  text-rendering: optimizeLegibility;
   position: relative;
   overflow-x: hidden;
   padding-bottom: 110px;
@@ -199,11 +220,12 @@ body::after {
   opacity: var(--scanline-opacity);
 }
 
-/* ambient light blobs */
-.blob { position: fixed; border-radius: 50%; filter: blur(90px); pointer-events: none; z-index: 0; }
-.blob-a { width: 560px; height: 560px; top: -180px; left: -140px; background: var(--ambient-blob-a); }
-.blob-b { width: 440px; height: 440px; top: 20%; right: -160px; background: var(--ambient-blob-b); }
-.blob-c { width: 520px; height: 520px; bottom: -220px; left: 30%; background: var(--ambient-blob-c); }
+/* ambient light blobs — radial gradients, not filter: blur(): a 90px blur on
+   three viewport-sized layers dominates paint time on software rasterisers */
+.blob { position: fixed; border-radius: 50%; pointer-events: none; z-index: 0; }
+.blob-a { width: 900px; height: 900px; top: -320px; left: -280px; background: radial-gradient(circle, var(--ambient-blob-a) 0%, transparent 68%); }
+.blob-b { width: 780px; height: 780px; top: 14%; right: -320px; background: radial-gradient(circle, var(--ambient-blob-b) 0%, transparent 68%); }
+.blob-c { width: 840px; height: 840px; bottom: -360px; left: 22%; background: radial-gradient(circle, var(--ambient-blob-c) 0%, transparent 68%); }
 
 .wrap { max-width: 1280px; margin: 0 auto; padding: 0 20px; position: relative; z-index: 2; }
 
@@ -251,7 +273,9 @@ body::after {
   appearance: none; background: transparent; border: 1px solid transparent;
   color: var(--muted); font-family: var(--font-ui); font-size: 0.85rem; font-weight: 500;
   text-decoration: none; cursor: pointer; padding: 8px 14px; border-radius: var(--radius-pill);
-  transition: all var(--transition); display: inline-flex; align-items: center; gap: 6px;
+  transition: color var(--transition), background var(--transition),
+    border-color var(--transition), transform var(--transition);
+  display: inline-flex; align-items: center; gap: 6px;
 }
 .nav-item:hover { color: var(--text); background: var(--tile-bg); border-color: var(--line); }
 .nav-item.active { color: var(--on-accent); background: var(--grad-accent); border-color: transparent; box-shadow: var(--glow); }
@@ -272,7 +296,8 @@ body::after {
   width: 40px; height: 40px; border-radius: 50%;
   display: inline-flex; align-items: center; justify-content: center;
   background: var(--glass-2); border: 1px solid var(--line); color: var(--phosphor-bright);
-  transition: all var(--transition);
+  transition: background var(--transition), border-color var(--transition),
+    transform var(--transition), box-shadow var(--transition);
 }
 .theme-toggle:hover { background: var(--glass-hover); border-color: var(--line-strong); transform: translateY(-1px); box-shadow: var(--glow); }
 .theme-toggle svg { width: 19px; height: 19px; display: block; }
@@ -297,11 +322,13 @@ body::after {
 .version-box .v-tag:hover { text-decoration: underline; }
 
 /* KPI strip */
-.kpi-row { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 14px; margin-bottom: 26px; perspective: 1000px; }
+.kpi-row { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 14px; margin-bottom: 26px; }
 .kpi {
   background: var(--kpi-bg); border: 1px solid var(--kpi-border);
   border-radius: var(--radius-sm); padding: 18px 20px 22px; position: relative;
-  overflow: hidden; transition: all var(--transition);
+  overflow: hidden;
+  transition: background var(--transition), border-color var(--transition),
+    transform var(--transition), box-shadow var(--transition);
   -webkit-backdrop-filter: blur(var(--blur)) saturate(140%);
   backdrop-filter: blur(var(--blur)) saturate(140%);
 }
@@ -309,7 +336,7 @@ body::after {
   content: ""; position: absolute; top: 0; left: 0; right: 0; height: 2px;
   background: var(--grad-accent); opacity: 0.75;
 }
-.kpi:hover { background: var(--kpi-hover); transform: perspective(900px) rotateX(2deg) translateY(-4px); box-shadow: var(--shadow-lg); border-color: var(--line-strong); }
+.kpi:hover { background: var(--kpi-hover); transform: translateY(-3px); box-shadow: var(--shadow-lg); border-color: var(--line-strong); }
 .kpi-head { display: flex; align-items: center; gap: 10px; min-width: 0; }
 .kpi-icon {
   width: 32px; height: 32px; padding: 7px; display: inline-flex; color: var(--phosphor); flex-shrink: 0;
@@ -340,10 +367,16 @@ body::after {
   border: 1px solid var(--line); background: var(--glass-2); color: var(--muted); cursor: pointer;
   padding: 10px 20px 11px; font-family: var(--font-ui); font-size: 0.8rem; font-weight: 600;
   letter-spacing: 0.12em; text-transform: uppercase; white-space: nowrap;
-  border-radius: var(--radius-pill); transition: all var(--transition);
+  border-radius: var(--radius-pill);
+  transition: color var(--transition), background var(--transition),
+    border-color var(--transition), transform var(--transition);
   display: inline-flex; align-items: center; gap: 6px;
 }
 .tab:hover { color: var(--text); background: var(--glass-hover); border-color: var(--line-strong); transform: translateY(-2px); }
+.smart-dot {
+  display: inline-block; width: 7px; height: 7px; border-radius: 50%;
+  margin-right: 7px; background: var(--dim); flex-shrink: 0;
+}
 .tab.active {
   color: var(--on-accent); background: var(--grad-accent);
   border-color: transparent; box-shadow: var(--glow);
@@ -356,7 +389,7 @@ body::after {
 @keyframes pane-fade { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: none; } }
 
 /* grid + cards (12-column layout, cards default to half width) */
-.grid { display: grid; grid-template-columns: repeat(12, 1fr); gap: 18px; perspective: 1400px; }
+.grid { display: grid; grid-template-columns: repeat(12, 1fr); gap: 18px; }
 .grid > .card { grid-column: span 6; }
 .grid > .col-4 { grid-column: span 4; }
 .grid > .col-5 { grid-column: span 5; }
@@ -380,7 +413,7 @@ body::after {
 :root[data-theme="dark"] .card::before {
   background: linear-gradient(90deg, transparent, rgba(125,190,255,0.2), transparent);
 }
-.card:hover { border-color: var(--line-strong); background: var(--glass-hover); transform: perspective(1200px) rotateX(1deg) translateY(-4px); box-shadow: var(--shadow-lg); }
+.card:hover { border-color: var(--line-strong); background: var(--glass-hover); transform: translateY(-3px); box-shadow: var(--shadow-lg); }
 .card[data-accent="arc"] { border-top: 2px solid var(--cyan); }
 .card[data-accent="pool"] { border-top: 2px solid var(--phosphor); }
 
@@ -421,7 +454,7 @@ body::after {
 
 /* donut gauge */
 .donut-row { display: flex; align-items: center; gap: 22px; }
-.donut { position: relative; width: 132px; height: 132px; flex-shrink: 0; filter: drop-shadow(0 12px 20px rgba(0,0,0,0.35)); }
+.donut { position: relative; width: 132px; height: 132px; flex-shrink: 0; }
 .donut svg { transform: rotate(-90deg); }
 .donut circle { transition: stroke-dasharray .7s cubic-bezier(0.4,0,0.2,1), stroke-dashoffset .7s cubic-bezier(0.4,0,0.2,1); }
 .donut::after {
@@ -458,7 +491,8 @@ body::after {
   display: flex; justify-content: space-between; align-items: center; gap: 10px;
   padding: 9px 12px; background: var(--tile-bg); border-left: 2px solid var(--line);
   margin-bottom: 6px; border-radius: var(--radius-sm); font-size: 0.78rem;
-  transition: all var(--transition);
+  transition: background var(--transition), border-color var(--transition),
+    transform var(--transition);
 }
 .vdev:hover { background: var(--tile-hover); border-left-color: var(--phosphor); transform: translateX(3px); }
 .vdev-name { color: var(--phosphor-bright); font-size: 0.76rem; word-break: break-all; font-weight: 600; font-family: var(--font-mono); }
@@ -579,7 +613,9 @@ body::after {
   cursor: pointer; font-family: var(--font-mono); font-weight: 700; font-size: 0.72rem;
   -webkit-backdrop-filter: blur(var(--blur));
   backdrop-filter: blur(var(--blur));
-  box-shadow: var(--shadow-lg); transition: all var(--transition);
+  box-shadow: var(--shadow-lg);
+  transition: background var(--transition), border-color var(--transition),
+    transform var(--transition), box-shadow var(--transition);
   display: flex; align-items: center; justify-content: center;
 }
 .fab svg { width: 21px; height: 21px; }
@@ -606,6 +642,43 @@ body::after {
   .donut { align-self: center; }
   .kpi-row { grid-template-columns: repeat(2, 1fr); }
 }
+/* ── reduced-effects tier ──────────────────────────────────────
+   Applied as <html data-lite="1"> when the client looks constrained
+   (few cores, little RAM, save-data, metered link). Layout is identical;
+   only the expensive compositing is dropped: backdrop blur, the ambient
+   blobs, the matrix canvas, the infinite shimmer/pulse and the 3D hovers.
+   Firefox without GPU acceleration pays for all of those on every frame. */
+:root[data-lite="1"] .blob,
+:root[data-lite="1"] #matrix-rain { display: none !important; }
+:root[data-lite="1"] .glass,
+:root[data-lite="1"] .kpi,
+:root[data-lite="1"] .card,
+:root[data-lite="1"] .fab {
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
+:root[data-lite="1"] .glass,
+:root[data-lite="1"] .kpi,
+:root[data-lite="1"] .card,
+:root[data-lite="1"] .fab { background: var(--glass-solid); }
+:root[data-lite="1"] .bar-fill::after,
+:root[data-lite="1"] .live::before { animation: none; }
+:root[data-lite="1"] .card:hover,
+:root[data-lite="1"] .kpi:hover,
+:root[data-lite="1"] .glass-hover:hover,
+:root[data-lite="1"] .tab:hover,
+:root[data-lite="1"] .vdev:hover { transform: none; }
+:root[data-lite="1"] .stream-cell.hit,
+:root[data-lite="1"] .stream-cell.miss { box-shadow: none; }
+:root[data-lite="1"] .distro-logo,
+:root[data-lite="1"] .fastfetch-logo .distro-logo { filter: none; }
+
+/* Stop decorative animation while the tab is in the background. */
+body.is-hidden .bar-fill::after,
+body.is-hidden .live::before,
+body.is-hidden .spinner::before,
+body.is-hidden .spinner::after { animation-play-state: paused; }
+
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation: none !important; transition: none !important; }
   .platter .spin, .fab.refreshing { animation: none !important; }
@@ -654,9 +727,9 @@ body::after {
     <div id="kpis" class="kpi-row"></div>
 
     <nav class="tabs" role="tablist">
-      <button class="tab active" data-tab="system" data-title="System" data-sub="host · kernel · memory · cpu" role="tab" type="button">system</button>
-      <button class="tab" data-tab="pools" data-title="Pools" data-sub="zfs capacity · fragmentation · vdevs" role="tab" type="button">pools</button>
-      <button class="tab" data-tab="arc" data-title="ARC Cache" data-sub="adaptive replacement cache · live stream" role="tab" type="button">arc cache</button>
+      <button class="tab active" aria-selected="true" data-tab="system" data-title="System" data-sub="host · kernel · memory · cpu" role="tab" type="button">system</button>
+      <button class="tab" aria-selected="false" data-tab="pools" data-title="Pools" data-sub="zfs capacity · fragmentation · vdevs" role="tab" type="button">pools</button>
+      <button class="tab" aria-selected="false" data-tab="arc" data-title="ARC Cache" data-sub="adaptive replacement cache · live stream" role="tab" type="button">arc cache</button>
     </nav>
 
     <section id="pane-system" class="pane active">
@@ -724,6 +797,18 @@ body::after {
     return `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${ICONS[name] || ''}</svg>`;
   }
   const root = document.documentElement;
+  /* Reduced-effects tier: constrained clients (few cores, little RAM,
+     save-data, metered link) keep the same layout but lose the expensive
+     compositing. Evaluated once, before the dashboard renders. */
+  const LITE = (function () {
+    const nav = navigator;
+    const cores = nav.hardwareConcurrency || 8;
+    const mem = nav.deviceMemory || 8;
+    const conn = nav.connection || {};
+    const slow = conn.saveData === true || /^(slow-2g|2g|3g)$/.test(conn.effectiveType || '');
+    return cores <= 4 || mem <= 4 || slow;
+  })();
+  if (LITE) root.setAttribute('data-lite', '1');
   function applyTheme(theme) {
     root.setAttribute('data-theme', theme);
     const icon = document.getElementById('theme-icon');
@@ -734,7 +819,11 @@ body::after {
   (function initTheme() {
     let saved = null;
     try { saved = localStorage.getItem(THEME_KEY); } catch (e) { /* ignore */ }
-    applyTheme(saved === 'dark' ? 'dark' : 'light');
+    if (saved !== 'dark' && saved !== 'light') {
+      saved = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches
+        ? 'dark' : 'light';
+    }
+    applyTheme(saved);
   })();
   let lastRefresh = 0;
   document.addEventListener('DOMContentLoaded', () => {
@@ -744,7 +833,7 @@ body::after {
         const next = root.getAttribute('data-theme') === 'dark' ? 'light' : 'dark';
         applyTheme(next);
         try { localStorage.setItem(THEME_KEY, next); } catch (e) { /* ignore */ }
-        if (next === 'dark') startMatrixRain();
+        if (next === 'dark') startMatrixRain(); else stopMatrixRain();
         if (Date.now() - lastRefresh > 800) refreshAll();
       });
     }
@@ -754,25 +843,36 @@ body::after {
   /* ── matrix rain (dark theme ambient, throttled) ─────────── */
   const matrixCanvas = document.getElementById('matrix-rain');
   const MATRIX_FONT = 14;
-  const MATRIX_FRAME_MS = 80;
+  const MATRIX_FRAME_MS = 66;   // ~15 fps: ambient decoration, not a game
   const MATRIX_GLYPHS = 'アイウエオカキクケコサシスセソタチツテトナニヌネノ0123456789ABCDEFｱｲｳｴｵｶｷｸ<>/\\|*=$#@';
   let matrixRAF = null;
   let matrixDrops = [];
+  let matrixResizeTimer = null;
   function matrixResize() {
     if (!matrixCanvas) return;
+    /* Backing store stays at 1x: the canvas renders at 5% opacity, so a
+       devicePixelRatio-sized buffer multiplies the fill cost for nothing. */
     matrixCanvas.width = window.innerWidth;
     matrixCanvas.height = window.innerHeight;
     const cols = Math.max(1, Math.floor(matrixCanvas.width / MATRIX_FONT));
     matrixDrops = Array.from({ length: cols }, () => Math.random() * -matrixCanvas.height);
   }
+  function stopMatrixRain() {
+    if (matrixRAF) { cancelAnimationFrame(matrixRAF); matrixRAF = null; }
+    if (matrixCanvas) {
+      const ctx = matrixCanvas.getContext('2d');
+      if (ctx) ctx.clearRect(0, 0, matrixCanvas.width, matrixCanvas.height);
+    }
+  }
   function startMatrixRain() {
-    if (!matrixCanvas || matrixRAF) return;
+    if (!matrixCanvas || matrixRAF || LITE) return;
     if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+    if (document.hidden) return;
     const ctx = matrixCanvas.getContext('2d');
     matrixResize();
     let last = 0;
     const loop = (now) => {
-      if (root.getAttribute('data-theme') !== 'dark') { matrixRAF = null; return; }
+      if (root.getAttribute('data-theme') !== 'dark' || document.hidden) { matrixRAF = null; return; }
       matrixRAF = requestAnimationFrame(loop);
       if (now - last < MATRIX_FRAME_MS) return;
       last = now;
@@ -789,7 +889,14 @@ body::after {
     };
     matrixRAF = requestAnimationFrame(loop);
   }
-  if (matrixCanvas) window.addEventListener('resize', matrixResize);
+  /* Resize fires once per frame while a window is dragged; reallocating the
+     drop array on every event is pure waste. */
+  if (matrixCanvas) {
+    window.addEventListener('resize', () => {
+      clearTimeout(matrixResizeTimer);
+      matrixResizeTimer = setTimeout(matrixResize, 150);
+    }, { passive: true });
+  }
 
   const REFRESH_MS = 5000;
   let timer = null;
@@ -807,20 +914,32 @@ body::after {
   let streamScaleRef = 1;     // smoothed max for stable bar heights
 
   /* ── capability-driven tab suppression ──────────────────── */
+  const capEls = {};
+  function capEl(id) {
+    if (!(id in capEls)) capEls[id] = document.getElementById(id);
+    return capEls[id];
+  }
   function applyCaps(c) {
-    caps.zfs = !!(c && c.zfs_available);
-    caps.arc = !!(c && c.arc_available);
-    const poolTab = document.querySelector('.tab[data-tab="pools"]');
-    const arcTab = document.querySelector('.tab[data-tab="arc"]');
-    const poolPane = document.getElementById('pane-pools');
-    const arcPane = document.getElementById('pane-arc');
-    if (poolTab) poolTab.hidden = !caps.zfs;
-    if (arcTab) arcTab.hidden = !caps.arc;
-    if (poolPane) poolPane.hidden = !caps.zfs;
-    if (arcPane) arcPane.hidden = !caps.arc;
+    const zfs = !!(c && c.zfs_available);
+    const arc = !!(c && c.arc_available);
+    if (zfs !== caps.zfs) {
+      caps.zfs = zfs;
+      const poolTab = document.querySelector('.tab[data-tab="pools"]');
+      const poolPane = capEl('pane-pools');
+      if (poolTab) poolTab.hidden = !zfs;
+      if (poolPane) poolPane.hidden = !zfs;
+    }
+    if (arc !== caps.arc) {
+      caps.arc = arc;
+      const arcTab = document.querySelector('.tab[data-tab="arc"]');
+      const arcPane = capEl('pane-arc');
+      if (arcTab) arcTab.hidden = !arc;
+      if (arcPane) arcPane.hidden = !arc;
+    }
     if ((!caps.zfs && activeTab === 'pools') ||
         (!caps.arc && activeTab === 'arc')) {
-      document.querySelector('.tab[data-tab="system"]').click();
+      const sysTab = document.querySelector('.tab[data-tab="system"]');
+      if (sysTab) sysTab.click();
     }
   }
 
@@ -863,11 +982,29 @@ body::after {
   }
 
   /* fetch + decode JSON with a hard deadline so a hung endpoint cannot
-     wedge the poll loop; JSON error bodies surface as readable messages. */
+     wedge the poll loop; JSON error bodies surface as readable messages.
+     The ETag from the previous response is replayed as If-None-Match: an
+     unchanged endpoint answers 304, so the JSON parse and the whole DOM
+     update for that endpoint are skipped. */
+  const etags = Object.create(null);
   async function getJSON(name) {
     const signal = typeof AbortSignal.timeout === 'function'
       ? AbortSignal.timeout(35000) : undefined;
-    const res = await fetch(api(name), { signal });
+    const headers = Object.create(null);
+    if (etags[name]) headers['If-None-Match'] = etags[name];
+    const res = await (async () => {
+      try {
+        return await fetch(api(name), { signal, headers });
+      } catch (e) {
+        /* The cached ETag is no longer trustworthy: the next poll must do a
+           full fetch and re-render, or an error could look like "unchanged". */
+        delete etags[name];
+        throw e;
+      }
+    })();
+    if (res.status === 304) return { unchanged: true };
+    const et = res.headers.get('ETag');
+    if (res.ok && et) etags[name] = et; else delete etags[name];
     let data = null;
     try { data = await res.json(); } catch (e) { /* non-JSON body */ }
     if (!res.ok) throw new Error((data && data.error) || 'HTTP ' + res.status);
@@ -887,7 +1024,7 @@ body::after {
   function escapeHTML(s) {
     return String(s == null ? '' : s)
       .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
-      .replace(/"/g, '&quot;');
+      .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
   }
 
   /* ── reactive DOM helpers: mount once, update in place ──────
@@ -896,7 +1033,22 @@ body::after {
      (donuts, bars) and avoids the flicker of full innerHTML
      rebuilds. */
   function setTxt(el, s) { if (el && el.textContent !== s) el.textContent = s; }
-  function setW(el, w) { if (el) el.style.width = Math.max(0, Math.min(w, 100)).toFixed(1) + '%'; }
+  function setW(el, w) {
+    if (!el) return;
+    const n = Number(w);
+    const pct = isFinite(n) ? Math.max(0, Math.min(n, 100)) : 0;
+    const s = pct.toFixed(1) + '%';
+    if (el.style.width !== s) el.style.width = s;
+  }
+  /* Assigning innerHTML re-parses the whole subtree even when the markup did
+     not change. The poll loop rewrites several of these lists on every
+     refresh, so remember the last markup per node and skip identical ones. */
+  const htmlCache = new WeakMap();
+  function setHTML(el, html) {
+    if (!el || htmlCache.get(el) === html) return;
+    htmlCache.set(el, html);
+    el.innerHTML = html;
+  }
   /* Status and tone classes are swapped in place, never via a full
      className write: the js-* marker classes of a mounted node must
      survive every poll, or the next querySelector('.js-…') misses and
@@ -1005,8 +1157,11 @@ body::after {
 
   /* ── tab switching (event delegation so dynamic SMART tabs work) ── */
   function switchTab(tabId, btn) {
-    document.querySelectorAll('.tab').forEach(b => b.classList.remove('active'));
-    btn.classList.add('active');
+    document.querySelectorAll('.tab').forEach(b => {
+      const on = b === btn;
+      b.classList.toggle('active', on);
+      b.setAttribute('aria-selected', on ? 'true' : 'false');
+    });
     activeTab = tabId;
     document.querySelectorAll('.pane').forEach(p => p.classList.remove('active'));
     const pane = document.getElementById('pane-' + tabId);
@@ -1015,6 +1170,9 @@ body::after {
     const subEl = document.getElementById('page-sub');
     if (titleEl) titleEl.textContent = btn.dataset.title || tabId;
     if (subEl) subEl.textContent = btn.dataset.sub || '';
+    /* The live stream is only repainted while its tab is visible, so catch
+       up once when the user actually switches to it. */
+    if (tabId === 'arc') renderStream();
     renderKPIs();
   }
 
@@ -1223,7 +1381,7 @@ body::after {
     const grid = document.getElementById('sys-grid');
     const stateEl = document.getElementById('sys-state');
     stateEl.innerHTML = '';
-    if (!s) { grid.innerHTML = ''; keyedEls.clear(); return; }
+    if (!s) { grid.innerHTML = ''; dropKeyed('sys:'); return; }
 
     const osLabel = s.os || s.os_id || (s.kernel || 'unknown');
     const kernelFull = [s.kernel, s.kernel_release].filter(Boolean).join(' ');
@@ -1233,6 +1391,12 @@ body::after {
       ? Math.min(s.memory_cached_bytes / s.memory_total_bytes * 100,
         100 - memUsedPct) : 0;
     const memFreePct = Math.max(100 - memUsedPct - memCachedPct, 0);
+    /* Free must be the donut's third segment, not MemAvailable: available
+       already contains the page cache, so showing it next to a separate
+       "cached" row double-counts and disagrees with the gauge. */
+    const memFreeBytes = s.memory_available_bytes
+      ? Math.max(s.memory_available_bytes - s.memory_cached_bytes, 0)
+      : Math.max(s.memory_total_bytes - s.memory_used_bytes - s.memory_cached_bytes, 0);
     const memColor = memUsedPct > 90 ? C.red : memUsedPct > 75 ? C.amber : C.amberSoft;
     const memBadgeCls = memUsedPct > 90 ? 'b-offline' : memUsedPct > 75 ? 'b-degraded' : 'b-online';
     const loadStr = (s.load1 != null)
@@ -1300,9 +1464,8 @@ body::after {
     }
     setTxt(host.querySelector('.js-hostname'), s.hostname || 'host');
     setTxt(host.querySelector('.js-hostos'), `${osLabel} · ${kernelFull || s.kernel_release || '—'}`);
-    host.querySelector('.js-idcol').innerHTML = idRows.join('');
-    host.querySelector('.js-rtcol').innerHTML = rtRows.join('');
-
+    setHTML(host.querySelector('.js-idcol'), idRows.join(''));
+    setHTML(host.querySelector('.js-rtcol'), rtRows.join(''));
     const up = mountKeyed(grid, 'sys:up', `
       <div class="card col-5" data-key="sys:up">
         <div class="card-head"><span class="card-title">Uptime</span>
@@ -1357,7 +1520,7 @@ body::after {
     setBadge(mem.querySelector('.js-b'), memBadgeCls, memUsedPct.toFixed(0) + '%');
     setTxt(mem.querySelector('.js-used'), fmtBytes(s.memory_used_bytes));
     setTxt(mem.querySelector('.js-cached'), fmtBytes(s.memory_cached_bytes));
-    setTxt(mem.querySelector('.js-free'), fmtBytes(s.memory_available_bytes));
+    setTxt(mem.querySelector('.js-free'), fmtBytes(memFreeBytes));
     setTxt(mem.querySelector('.js-total'), fmtBytes(s.memory_total_bytes));
     setTxt(mem.querySelector('.js-pcttxt'), memUsedPct.toFixed(1) + '%');
     setW(mem.querySelector('.js-bar'), memUsedPct);
@@ -1400,6 +1563,8 @@ body::after {
   async function fetchSysInfo() {
     try {
       const data = await getJSON('sysinfo');
+      /* 304: nothing changed, so keep the rendered DOM as it is. */
+      if (data && data.unchanged) return state.latest.sys;
       state.latest.sys = data;
       applyCaps(data);
       renderSys(data);
@@ -1515,12 +1680,13 @@ body::after {
     const healthEl = card.querySelector('.js-health');
     setTxt(healthEl, props.health?.value || pool.state || '—');
     setTone(healthEl, (pool.state || '').toUpperCase() === 'ONLINE' ? 'mint' : 'amber');
-    card.querySelector('.js-vdevs').innerHTML = renderVdevs(pool.vdevs);
+    setHTML(card.querySelector('.js-vdevs'), renderVdevs(pool.vdevs));
   }
 
   async function fetchPools() {
     try {
       const data = await getJSON('zpool');
+      if (data && data.unchanged) return state.latest.pools;
       state.latest.pools = data;
       renderPools(data);
       return data;
@@ -1586,12 +1752,25 @@ body::after {
       </div>`;
     }
     stream.innerHTML = cols;
-    streamCols = Array.from(stream.children);
+    /* Cache the two cells per column: renderStream runs on every poll and
+       querySelector per column per refresh is pointless work. */
+    streamCols = Array.from(stream.children).map(col => ({
+      hit: col.querySelector('.stream-cell.hit'),
+      miss: col.querySelector('.stream-cell.miss')
+    }));
   }
 
   function renderStream(hitPct) {
     const card = document.getElementById('arc-stream');
     if (!card || !streamCols) return;
+    /* 48 columns of bars are only worth painting while the ARC tab is the
+       visible one; switchTab re-renders the stream when it becomes active. */
+    if (activeTab !== 'arc') return;
+    if (typeof hitPct !== 'number') {
+      const cur = state.latest.arc;
+      const t = cur ? cur.hits + cur.misses : 0;
+      hitPct = t ? cur.hits / t * 100 : null;
+    }
     const badge = document.getElementById('arc-stream-badge');
     if (badge && typeof hitPct === 'number') {
       badge.textContent = (hitPct >= 0 ? hitPct.toFixed(2) : '—') + '% hit';
@@ -1611,11 +1790,12 @@ body::after {
 
     const n = streamBuckets.length;
     for (let i = 0; i < STREAM_LEN; i++) {
-      const col = streamCols[i];
+      const cells = streamCols[i];
+      if (!cells) continue;
+      const hit = cells.hit;
+      const miss = cells.miss;
       const bucketIdx = n - STREAM_LEN + i;
       const b = bucketIdx >= 0 ? streamBuckets[bucketIdx] : null;
-      const hit = col.querySelector('.stream-cell.hit');
-      const miss = col.querySelector('.stream-cell.miss');
       if (!b) {
         hit.style.height = '0%';
         miss.style.height = '0%';
@@ -1628,6 +1808,8 @@ body::after {
       if (i === STREAM_LEN - 1) {
         hit.classList.remove('stream-rise-new');
         miss.classList.remove('stream-rise-new');
+        /* One forced reflow per poll, only on the growing column, is what
+           restarts the CSS animation. */
         void hit.offsetWidth;
         hit.classList.add('stream-rise-new');
         miss.classList.add('stream-rise-new');
@@ -1876,12 +2058,17 @@ body::after {
   async function fetchARC() {
     try {
       const data = await getJSON('arc');
+      if (data && data.unchanged) return state.latest.arc;
       state.latest.arc = data;
       renderARC(data);
       return data;
     } catch (err) {
       state.latest.arc = null;
       prevHits = prevMisses = null;
+      /* A failed poll must not leave the live stream showing stale traffic
+         as if it were current. */
+      streamBuckets.length = 0;
+      streamScaleRef = 1;
       const el = document.getElementById('arc-state');
       document.getElementById('arc-grid').innerHTML = '';
       dropKeyed('arc:');
@@ -1907,7 +2094,9 @@ body::after {
     if (details.nvme && details.nvme.critical_warning > 0) return 'b-degraded';
     if (details.ata) {
       const criticalIds = [5, 197, 198];
-      for (const a of details.ata.attributes) {
+      /* smartctl emits "attributes": null when a drive exposes an empty
+         ata_smart_attributes table, so iterate defensively. */
+      for (const a of details.ata.attributes || []) {
         if (criticalIds.includes(a.id) && a.raw > 0) return 'b-degraded';
       }
     }
@@ -2026,7 +2215,7 @@ body::after {
   function renderSmartPane(dev, paneEl) {
     const d = dev.details;
     if (!d) {
-      paneEl.innerHTML = `<div class="state">${stateErr('SMART probe failed', dev.error || 'unknown error')}</div>`;
+      setHTML(paneEl, `<div class="state">${stateErr('SMART probe failed', dev.error || 'unknown error')}</div>`);
       return;
     }
     const hc = healthClassForSmart(d);
@@ -2040,7 +2229,7 @@ body::after {
     const tempPct = d.temperature_critical
       ? Math.min((d.temperature_current / d.temperature_critical) * 100, 100) : 0;
 
-    paneEl.innerHTML = `
+    setHTML(paneEl, `
     <div class="grid">
       <div class="card col-12">
         <div class="card-head"><span class="card-title">${escapeHTML(dev.name)} · ${escapeHTML(d.model_name || 'unknown')}</span>${passedBadge}</div>
@@ -2083,7 +2272,7 @@ body::after {
         <div class="state" style="padding:30px 10px">no transport-specific health log available for this device</div>
         <div class="muted-note">SCSI/libata devices may not expose SMART attributes</div>
       </div>` : ''}
-    </div>`;
+    </div>`);
   }
 
   function smartSortKey(dev) {
@@ -2097,6 +2286,16 @@ body::after {
     btn.dataset.sub = dev.details
       ? `${dev.details.model_name || 'unknown model'} · ${fmtBytes(dev.details.capacity_bytes)}`
       : (dev.error || 'probe failed');
+    /* A drive can fail its probe and recover in a later poll; the tab must
+       follow it, otherwise a healthy drive stays dimmed forever. */
+    btn.style.opacity = dev.details ? '' : '0.55';
+    btn.title = dev.details ? '' : 'SMART probe failed: ' + (dev.error || 'unknown');
+    const dot = btn.querySelector('.smart-dot');
+    if (dot) {
+      const hc = healthClassForSmart(dev.details);
+      dot.style.background = hc === 'b-online' ? 'var(--mint)'
+        : hc === 'b-degraded' ? 'var(--amber-warn)' : 'var(--crimson)';
+    }
     if (activeTab === btn.dataset.tab) {
       const titleEl = document.getElementById('page-title');
       const subEl = document.getElementById('page-sub');
@@ -2118,16 +2317,9 @@ body::after {
     btn.className = 'tab';
     btn.dataset.tab = id;
     btn.setAttribute('role', 'tab');
+    btn.setAttribute('aria-selected', 'false');
     btn.setAttribute('type', 'button');
-    const hc = healthClassForSmart(dev.details);
-    const dot = dev.details
-      ? `<span style="display:inline-block;width:7px;height:7px;border-radius:50%;margin-right:7px;background:${hc === 'b-online' ? 'var(--mint)' : hc === 'b-degraded' ? 'var(--amber-warn)' : 'var(--crimson)'};box-shadow:0 0 6px currentColor"></span>`
-      : '';
-    btn.innerHTML = dot + escapeHTML(deviceLabel(dev.name));
-    if (!dev.details) {
-      btn.style.opacity = '0.55';
-      btn.title = 'SMART probe failed: ' + (dev.error || 'unknown');
-    }
+    btn.innerHTML = '<span class="smart-dot"></span>' + escapeHTML(deviceLabel(dev.name));
     setSmartTabMeta(btn, dev);
     document.querySelector('.tabs').appendChild(btn);
     const pane = document.createElement('section');
@@ -2154,6 +2346,7 @@ body::after {
   async function fetchSmart() {
     try {
       const data = await getJSON('smart');
+      if (data && data.unchanged) return state.latest.smart;
       state.latest.smart = data;
       applySmartCap(data);
       if (!caps.smart || !data.devices || data.devices.length === 0) {
@@ -2169,10 +2362,17 @@ body::after {
         seen.add(dev.name);
         ensureSmartTab(dev);
       }
+      /* Only touch the DOM when the tab order really changed: moving an
+         already-connected button drops keyboard focus and dirties layout on
+         every poll. The desired order is the static tabs followed by the
+         SMART tabs; fix only the positions that differ. */
       const tabsNav = document.querySelector('.tabs');
-      for (const dev of sorted) {
-        const btn = smartTabs.get(dev.name);
-        if (btn) tabsNav.appendChild(btn);
+      const staticTabs = [...tabsNav.children].filter(b => !(b.dataset.tab || '').startsWith('smart-'));
+      const ordered = staticTabs.concat(sorted.map(d => smartTabs.get(d.name)).filter(Boolean));
+      for (let i = 0; i < ordered.length; i++) {
+        if (tabsNav.children[i] !== ordered[i]) {
+          tabsNav.insertBefore(ordered[i], tabsNav.children[i]);
+        }
       }
       for (const [name, btn] of [...smartTabs]) {
         if (!seen.has(name)) {
@@ -2204,6 +2404,7 @@ body::after {
   }
 
   let refreshing = false;
+  let fabTimer = null;
   async function refreshAll() {
     if (refreshing) return;
     refreshing = true;
@@ -2227,7 +2428,8 @@ body::after {
       renderKPIs();
     } finally {
       refreshing = false;
-      setTimeout(() => fab.classList.remove('refreshing'), 500);
+      clearTimeout(fabTimer);
+      fabTimer = setTimeout(() => fab.classList.remove('refreshing'), 500);
     }
   }
 
@@ -2236,9 +2438,14 @@ body::after {
   timer = setInterval(refreshAll, REFRESH_MS);
 
   document.addEventListener('visibilitychange', () => {
-    if (document.hidden) { clearInterval(timer); timer = null; }
-    else if (!timer) {
+    document.body.classList.toggle('is-hidden', document.hidden);
+    if (document.hidden) {
+      clearInterval(timer);
+      timer = null;
+      stopMatrixRain();
+    } else if (!timer) {
       timer = setInterval(refreshAll, REFRESH_MS);
+      if (root.getAttribute('data-theme') === 'dark') startMatrixRain();
       refreshAll();
     }
   });

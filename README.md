@@ -192,10 +192,11 @@ A continuously connected client is capped at **4 minutes**. When the cap fires, 
 ### 🪶 Featherweight on the client, too
 
 - One self-contained HTML payload per browser, then cached. The entire UI is a single file: no framework, no build step, no `node_modules`, no external asset requests.
-- After that, four small JSON responses every 5 seconds (a few KB total), with `Cache-Control: no-store` so a stale tab cannot pin old bytes.
-- The UI is mount-once/update-in-place for cards, KPI tiles, donuts, bars, and sparklines. CSS transitions do the animating, not DOM churn.
-- A hidden tab pauses polling. The server's 30-second idle timeout drops the dormant keep-alive socket, the process deep-sleeps, and the tab's next poll on becoming visible reconnects instantly.
-- `prefers-reduced-motion` disables the matrix rain and all decorative transitions.
+- After that, four small JSON responses every 5 seconds (a few KB total). Each carries an `ETag` and `Cache-Control: no-cache`, so an endpoint whose payload did not change answers `304` with no body: nothing to download, parse, or render.
+- The UI is mount-once/update-in-place for cards, KPI tiles, donuts, bars, and sparklines. CSS transitions do the animating, not DOM churn, and re-rendered lists (host rows, vdevs, SMART panes) are skipped when their markup is unchanged.
+- A hidden tab pauses polling, stops the ambient canvas, and pauses decorative animation. The server's 30-second idle timeout drops the dormant keep-alive socket, the process deep-sleeps, and the tab's next poll on becoming visible reconnects instantly.
+- `prefers-reduced-motion` disables the matrix rain and all decorative transitions; `prefers-color-scheme` picks the initial theme when no explicit choice is saved.
+- Constrained clients (few cores, little RAM, save-data, metered link) automatically get the same layout in a reduced-effects tier: no backdrop blur, no ambient blobs, no matrix canvas, no 3D hovers, no infinite shimmer.
 
 ---
 
@@ -205,7 +206,7 @@ All endpoints are `GET`-only and return `application/json` (except `/`, which se
 
 | Method | Path | Description |
 |---|---|---|
-| `GET` | `/` | Embedded single-file dashboard (`text/html`) |
+| `GET` | `/` | Embedded single-file dashboard (`text/html`); any other path answers `404` |
 | `GET` | `/api/zpool` | Pool health, capacity, fragmentation, recursive vdev/disk topology, typed `zpool list -v --json` |
 | `GET` | `/api/arc` | ARC hit ratio, sizes, MRU/MFU, demand vs prefetch, L2ARC, from the ZFS kstat |
 | `GET` | `/api/sysinfo` | Host snapshot: OS, kernel, SMBIOS, CPU, memory, load, network, from `/proc` + `/sys` |
@@ -219,6 +220,8 @@ curl -s http://localhost:8080/api/sysinfo | jq '{hostname, fqdn, os, cpu_model, 
 ```
 
 > Tabs for capabilities the host lacks are hidden automatically. `/api/smart` reports `smartctl_available`, and `/api/sysinfo` reports `zfs_available` + `arc_available`. The endpoint still answers `200` so the dashboard can hide the tab instead of showing an error state.
+>
+> Successful responses carry an `ETag` (hashed over the payload with the volatile `timestamp_ms` ignored) and `Cache-Control: no-cache`. Send `If-None-Match` on a re-poll and an unchanged endpoint answers `304 Not Modified` with no body — the dashboard does this on every poll.
 
 ---
 
@@ -227,6 +230,8 @@ curl -s http://localhost:8080/api/sysinfo | jq '{hostname, fqdn, os, cpu_model, 
 ```mermaid
 flowchart LR
     U["Browser<br/>(single-file UI, 5s poll)"] -->|"GET /api/*"| R["serveRefresh"]
+    R --> N{"If-None-Match<br/>still current?"}
+    N -->|"yes: 304, no body"| U
     R --> C{"TTL cache warm?"}
     C -->|"yes: instant JSON"| U
     C -->|"stale or missing"| F["singleflight fetch<br/>(deduped per endpoint)"]
@@ -243,7 +248,7 @@ flowchart LR
 
 1. **Startup:** `cmd/zdash/main.go` builds an `http.Server` with explicit read/write/idle timeouts, registers Go 1.22 method-aware routes (non-GET gets an automatic 405), wires the `ConnState` session hook, parks the runtime, and enters deep sleep. Nothing is scraped at boot: no `zpool`, no `smartctl`, no `/proc` read.
 2. **Session:** the first connection wakes the runtime and starts the refresher. A 5-second loop keeps every endpoint warm on its TTL schedule (zpool/arc/sysinfo 6 s, SMART 60 s). The last closed connection stops the loop and drops the cache.
-3. **Requests:** handlers answer from the warmed cache. Concurrent refreshes of one endpoint dedupe into a single fetch. Fetches survive disconnecting clients (`context.WithoutCancel`); waiters whose client dies fall back to the newest stale snapshot or a 503 JSON error.
+3. **Requests:** handlers answer from the warmed cache. Concurrent refreshes of one endpoint dedupe into a single fetch. Fetches survive disconnecting clients (`context.WithoutCancel`); waiters whose client dies fall back to the newest stale snapshot or a 503 JSON error. Every `200` carries an `ETag`, so a poll that replays `If-None-Match` gets a bodyless `304` when the payload did not change.
 4. **Rendering:** the dashboard probes `/api/sysinfo` first for capabilities, then fetches pools, ARC, and SMART in parallel. Cards mount once under stable keys; each poll mutates text, widths, attributes, and classes in place. The nav pill flips to a red *offline* state if any enabled endpoint fails.
 5. **Degradation:** failed subprocesses, unparseable files, and missing `/proc`/`/sys` entries degrade to empty fields or JSON error bodies. The server never crashes because a drive went to sleep.
 
@@ -254,6 +259,7 @@ flowchart LR
 - **Deterministic parallel SMART:** one goroutine per discovered device, results land in the device's scan slot, so the report order is stable without a lock.
 - **Embedded everything:** the whole UI, including inline single-path brand SVGs from simpleicons.org, ships inside the binary via `embed.FS`, rendered once and cached with `sync.OnceValue`.
 - **NixOS resolver seam:** `zpool` and `smartctl` are resolved via a `stat` check for `/run/current-system/sw/bin/...` because NixOS does not put them on the default `$PATH`.
+- **Timestamp-blind ETags:** `timestamp_ms` is excluded from the revalidation hash, so an idle box answers `304` instead of shipping the same bytes again every five seconds.
 - **Session generation guard:** a fetch that started in a dead session can finish, but it cannot repopulate the next session's cache.
 - **Capability-aware tabs:** the host tells the UI what it can do; the UI hides what it cannot.
 - **No external fonts:** the page uses a system font stack, so it works air-gapped and does not phone home to a font CDN.

@@ -335,3 +335,116 @@ func TestRefresher_WaiterFallsBackToStaleSnapshot(t *testing.T) {
 		t.Errorf("body = %q, want the stale snapshot", body)
 	}
 }
+
+// TestETagFor_IgnoresVolatileTimestamp pins the revalidation contract: a
+// payload that only differs in timestamp_ms must keep the same ETag (so the
+// browser can take a 304 instead of re-downloading), while any real content
+// change must change it.
+func TestETagFor_IgnoresVolatileTimestamp(t *testing.T) {
+	a := []byte(`{"hits":1,"timestamp_ms":1000}`)
+	b := []byte(`{"hits":1,"timestamp_ms":2000}`)
+	c := []byte(`{"hits":2,"timestamp_ms":2000}`)
+
+	if etagFor(a) != etagFor(b) {
+		t.Errorf("ETag changed on timestamp-only difference: %q vs %q", etagFor(a), etagFor(b))
+	}
+	if etagFor(a) == etagFor(c) {
+		t.Errorf("ETag unchanged after content change: %q", etagFor(a))
+	}
+	if etagFor([]byte(`{}`)) == "" {
+		t.Error("empty body produced an empty ETag")
+	}
+	// A quoted value is real content and must not be skipped.
+	if got, other := etagFor([]byte(`{"timestamp_ms":"42"}`)), etagFor([]byte(`{"timestamp_ms":"43"}`)); got == other {
+		t.Error("string timestamp values must not be skipped from the hash")
+	}
+	// A timestamp as the last member (before the closing brace) is skipped,
+	// and the brace itself stays in the hash.
+	if etagFor([]byte(`{"a":1,"timestamp_ms":42}`)) == etagFor([]byte(`{"a":2,"timestamp_ms":42}`)) {
+		t.Error("real content change must change the ETag")
+	}
+}
+
+func TestETagMatches(t *testing.T) {
+	const tag = `"abc123"`
+	cases := []struct {
+		header string
+		want   bool
+	}{
+		{"", false},
+		{tag, true},
+		{" " + tag + " ", true},
+		{`"other", ` + tag, true},
+		{`W/` + tag, true},
+		{"*", true},
+		{`"other"`, false},
+		{`"abc124"`, false},
+	}
+	for _, c := range cases {
+		if got := etagMatches(c.header, tag); got != c.want {
+			t.Errorf("etagMatches(%q) = %v, want %v", c.header, got, c.want)
+		}
+	}
+}
+
+// TestServeRefresh_NotModified covers the conditional-request fast path: the
+// second poll revalidates with the ETag from the first and gets a 304 with
+// no body, so an unchanged endpoint costs headers only.
+func TestServeRefresh_NotModified(t *testing.T) {
+	body := []byte(`{"hits":1,"timestamp_ms":1000}`)
+	r, _ := newTestRefresher(t, "k", time.Hour, body, http.StatusOK)
+	prev := cache
+	cache = r
+	t.Cleanup(func() { cache = prev })
+
+	first := httptest.NewRecorder()
+	serveRefresh(first, httptest.NewRequest(http.MethodGet, "/api/k", nil), "k")
+	if first.Code != http.StatusOK {
+		t.Fatalf("first poll status = %d, want 200", first.Code)
+	}
+	etag := first.Header().Get("ETag")
+	if etag == "" {
+		t.Fatal("first poll missing ETag")
+	}
+
+	req := httptest.NewRequest(http.MethodGet, "/api/k", nil)
+	req.Header.Set("If-None-Match", etag)
+	second := httptest.NewRecorder()
+	serveRefresh(second, req, "k")
+	if second.Code != http.StatusNotModified {
+		t.Fatalf("revalidated poll status = %d, want 304", second.Code)
+	}
+	if n := second.Body.Len(); n != 0 {
+		t.Errorf("304 body = %d bytes, want empty", n)
+	}
+
+	// A changed payload must be re-sent in full.
+	r.entries["k"] = &refreshEntry{body: []byte(`{"hits":2,"timestamp_ms":2000}`), status: http.StatusOK, fetched: time.Now()}
+	third := httptest.NewRecorder()
+	serveRefresh(third, req, "k")
+	if third.Code != http.StatusOK {
+		t.Fatalf("changed payload status = %d, want 200", third.Code)
+	}
+	if !strings.Contains(third.Body.String(), `"hits":2`) {
+		t.Errorf("changed payload body = %q", third.Body.String())
+	}
+}
+
+// TestServeRefresh_ErrorIsNeverRevalidated guards against a stale-broken
+// endpoint looking "not modified": error bodies must carry no ETag and must
+// always be delivered.
+func TestServeRefresh_ErrorIsNeverRevalidated(t *testing.T) {
+	r, _ := newTestRefresher(t, "k", time.Hour, []byte(`{"error":"boom"}`), http.StatusInternalServerError)
+	prev := cache
+	cache = r
+	t.Cleanup(func() { cache = prev })
+
+	rec := httptest.NewRecorder()
+	serveRefresh(rec, httptest.NewRequest(http.MethodGet, "/api/k", nil), "k")
+	if rec.Code != http.StatusInternalServerError {
+		t.Fatalf("status = %d, want 500", rec.Code)
+	}
+	if et := rec.Header().Get("ETag"); et != "" {
+		t.Errorf("error response carries ETag %q, must not be revalidatable", et)
+	}
+}

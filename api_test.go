@@ -229,8 +229,11 @@ func TestHandleZPoolAPI_GET(t *testing.T) {
 	if ct := rec.Header().Get("Content-Type"); !strings.HasPrefix(ct, "application/json") {
 		t.Errorf("Content-Type = %q, want application/json*", ct)
 	}
-	if cc := rec.Header().Get("Cache-Control"); cc != "no-store" {
-		t.Errorf("Cache-Control = %q, want no-store", cc)
+	if cc := rec.Header().Get("Cache-Control"); cc != "no-cache" {
+		t.Errorf("Cache-Control = %q, want no-cache (revalidatable, not immutable)", cc)
+	}
+	if et := rec.Header().Get("ETag"); et == "" {
+		t.Error("ETag header missing on a 200 payload")
 	}
 	var got ZPoolOutput
 	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {

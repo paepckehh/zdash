@@ -27,12 +27,7 @@ func main() {
 		addr = "127.0.0.1:8080"
 	}
 
-	mux := http.NewServeMux()
-	mux.HandleFunc("GET /", zdash.HandleIndex)
-	mux.HandleFunc("GET /api/zpool", zdash.HandleZPoolAPI)
-	mux.HandleFunc("GET /api/arc", zdash.HandleARCAPI)
-	mux.HandleFunc("GET /api/sysinfo", zdash.HandleSysInfoAPI)
-	mux.HandleFunc("GET /api/smart", zdash.HandleSmartAPI)
+	mux := newMux()
 
 	srv := &http.Server{
 		Addr:    addr,
@@ -72,6 +67,20 @@ func main() {
 	if err := srv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		log.Fatalf("⚠️  server failed: %v", err)
 	}
+}
+
+// newMux wires the dashboard routes. "GET /{$}" matches the root path
+// only: a wider "GET /" pattern is a catch-all, so every unknown URL
+// (including /api/typos and /favicon.ico) would otherwise answer 200 with
+// the dashboard HTML.
+func newMux() *http.ServeMux {
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /{$}", zdash.HandleIndex)
+	mux.HandleFunc("GET /api/zpool", zdash.HandleZPoolAPI)
+	mux.HandleFunc("GET /api/arc", zdash.HandleARCAPI)
+	mux.HandleFunc("GET /api/sysinfo", zdash.HandleSysInfoAPI)
+	mux.HandleFunc("GET /api/smart", zdash.HandleSmartAPI)
+	return mux
 }
 
 // listenerAddr renders the listener address for the startup log.

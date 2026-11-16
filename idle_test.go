@@ -53,6 +53,73 @@ func (r *recorder) waitEvent(t *testing.T, n int) {
 	t.Fatalf("timed out waiting for %d gate events, got %v", n, r.snapshot())
 }
 
+// Repro of the uncapped-awake leak: a session whose cap timer is already
+// armed gets its grace-timer callback cancelled by a reconnect, so when the
+// grace timer later fires it must not discard the cancelled cap either —
+// the live connection would otherwise keep the gate awake forever.
+// Repro of the uncapped-awake leak: a session whose cap timer is already
+// armed gets its grace-timer callback cancelled by a reconnect, so when the
+// grace timer later fires it must not discard the cancelled cap either —
+// the live connection would otherwise keep the gate awake forever.
+func TestIdleGate_GraceRaceKeepsSessionCapped(t *testing.T) {
+	g, rec := newTestGate(t)
+	g.maxSession = 80 * time.Millisecond
+	g.enterSleep()
+	rec.waitEvent(t, 1)
+
+	// Session opens: the cap timer is armed right away.
+	c, _ := net.Pipe()
+	defer c.Close()
+	// Stand in for the http.Server: report StateClosed once the
+	// force-close lands on the connection.
+	go func() {
+		var b [1]byte
+		c.SetReadDeadline(time.Now().Add(2 * time.Second))
+		if _, err := c.Read(b[:]); err != nil {
+			g.connState(c, http.StateClosed)
+		}
+	}()
+	g.connState(c, http.StateNew)
+	rec.waitEvent(t, 2)
+	// A quick close+reopen inside the grace window finds the cap already
+	// armed and leaves it untouched.
+	g.connState(c, http.StateClosed)
+	g.connState(c, http.StateNew)
+	// The grace timer fires with a live connection: the gate must stay
+	// awake AND keep a session cap pending.
+	time.Sleep(3 * g.grace)
+
+	// The cap timer must actually be pending so the gate can park later.
+	// (The fields are mutex-protected inside the gate; copy them under the
+	// mutex so the race detector sees no unsynchronized access.)
+	g.mu.Lock()
+	capped := g.sess != nil
+	g.mu.Unlock()
+	if !capped {
+		t.Fatal("no session cap pending: the gate is awake and uncapped")
+	}
+
+	// And the cap must fire: the connection is force-closed, the counter
+	// drops to zero via the reported StateClosed, and the gate parks.
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		g.mu.Lock()
+		sleeping := g.sleeping
+		g.mu.Unlock()
+		if sleeping {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	g.mu.Lock()
+	sleeping := g.sleeping
+	g.mu.Unlock()
+	if !sleeping {
+		t.Fatal("session cap never fired: gate stayed awake past maxSession")
+	}
+	rec.waitEvent(t, 3)
+}
+
 func TestIdleGate_BootSleep(t *testing.T) {
 	g, rec := newTestGate(t)
 	g.enterSleep()

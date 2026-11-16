@@ -18,27 +18,27 @@ import (
 // fixed by the kernel and is unaffected by the NixOS per-profile binary
 // layout.
 const (
-	procOSRelease  = "/etc/os-release"
-	procUptime     = "/proc/uptime"
-	procMemInfo    = "/proc/meminfo"
-	procCPUInfo    = "/proc/cpuinfo"
-	procLoadAvg    = "/proc/loadavg"
-	procStat       = "/proc/stat"
-	procNetRoute   = "/proc/net/route"
-	procNetIPv4    = "/proc/net/fib_trie"
-	procRoot       = "/proc"
-	cpuFreqBase    = "/sys/devices/system/cpu/cpu0/cpufreq/scaling_min_freq"
-	cpuFreqMax     = "/sys/devices/system/cpu/cpu0/cpufreq/scaling_max_freq"
-	cpuFreqCur     = "/sys/devices/system/cpu/cpu0/cpufreq/scaling_cur_freq"
-	dmiSysVendor   = "/sys/class/dmi/id/sys_vendor"
-	dmiProductName = "/sys/class/dmi/id/product_name"
-	dmiProductVer  = "/sys/class/dmi/id/product_version"
-	dmiBoardName   = "/sys/class/dmi/id/board_name"
+	procOSRelease = "/etc/os-release"
+	procUptime    = "/proc/uptime"
+	procMemInfo   = "/proc/meminfo"
+	procCPUInfo   = "/proc/cpuinfo"
+	procLoadAvg   = "/proc/loadavg"
+	procStat      = "/proc/stat"
+	procNetRoute  = "/proc/net/route"
+	procNetIPv4   = "/proc/net/fib_trie"
+	procRoot      = "/proc"
+	cpuFreqBase   = "/sys/devices/system/cpu/cpu0/cpufreq/scaling_min_freq"
+	cpuFreqMax    = "/sys/devices/system/cpu/cpu0/cpufreq/scaling_max_freq"
+	cpuFreqCur    = "/sys/devices/system/cpu/cpu0/cpufreq/scaling_cur_freq"
 	// zfsDev is the Linux ZFS control device. Its presence indicates that
 	// the zfs kernel module is loaded and that the zpool subprocess can
 	// talk to it. The Pools tab is suppressed when it is absent.
 	zfsDev = "/dev/zfs"
 )
+
+// dmiDir is the SMBIOS/DMI sysfs directory. A fixed kernel path in
+// production; a var so tests can point the DMI reads at a fixture tree.
+var dmiDir = "/sys/class/dmi/id"
 
 // SysInfo holds a fastfetch-style snapshot of the host running zdash. Most
 // fields come from /proc on Linux; on OSes without /proc the corresponding
@@ -196,10 +196,12 @@ func fetchSysInfo(ctx context.Context) (*SysInfo, error) {
 
 	// Host SMBIOS strings. Read each file individually because some boards
 	// expose only a subset (e.g. product_version is frequently blank).
-	s.HostVendor = readTrim(dmiSysVendor)
-	s.HostProduct = readTrim(dmiProductName)
-	s.HostVersion = readTrim(dmiProductVer)
-	s.HostFamily = readTrim(dmiBoardName)
+	s.HostVendor = readTrim(dmiDir + "/sys_vendor")
+	s.HostProduct = readTrim(dmiDir + "/product_name")
+	s.HostVersion = readTrim(dmiDir + "/product_version")
+	// product_family is the SMBIOS "family" string (e.g. "ThinkCentre
+	// M70q"); board_name is a terse board code and is not the family.
+	s.HostFamily = readTrim(dmiDir + "/product_family")
 
 	if b, err := os.ReadFile(procLoadAvg); err == nil {
 		s.Load1, s.Load5, s.Load15 = parseLoadAvg(b)

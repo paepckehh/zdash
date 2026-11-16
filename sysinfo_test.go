@@ -504,3 +504,43 @@ func TestFQDN(t *testing.T) {
 		}
 	}
 }
+
+// TestFetchSysInfo_DMIFields pins the SMBIOS identity mapping: each field
+// must come from its own DMI file. host_family previously reported
+// board_name (a terse board code like "330B") instead of product_family,
+// so the host card showed the wrong family string.
+func TestFetchSysInfo_DMIFields(t *testing.T) {
+	dir := t.TempDir()
+	files := map[string]string{
+		"sys_vendor":      "LENOVO\n",
+		"product_name":    "11T4S7DF00\n",
+		"product_version": "ThinkCentre M70q Gen 3\n",
+		"product_family":  "ThinkCentre M70q\n",
+		"board_name":      "330B\n",
+	}
+	for name, content := range files {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0o644); err != nil {
+			t.Fatalf("write %s: %v", name, err)
+		}
+	}
+	old := dmiDir
+	dmiDir = dir
+	t.Cleanup(func() { dmiDir = old })
+
+	s, err := fetchSysInfo(context.Background())
+	if err != nil {
+		t.Fatalf("fetchSysInfo: %v", err)
+	}
+	if s.HostVendor != "LENOVO" {
+		t.Errorf("HostVendor = %q, want LENOVO", s.HostVendor)
+	}
+	if s.HostProduct != "11T4S7DF00" {
+		t.Errorf("HostProduct = %q, want 11T4S7DF00", s.HostProduct)
+	}
+	if s.HostVersion != "ThinkCentre M70q Gen 3" {
+		t.Errorf("HostVersion = %q, want ThinkCentre M70q Gen 3", s.HostVersion)
+	}
+	if s.HostFamily != "ThinkCentre M70q" {
+		t.Errorf("HostFamily = %q, want the product_family value (not board_name)", s.HostFamily)
+	}
+}
