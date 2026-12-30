@@ -173,6 +173,16 @@ function run(expr) { return vm.runInContext(expr, ctx); }
   assert.strictEqual(cells[47].miss.style.height, '0%', 'stale miss bar not cleared');
 }
 
+// 3a. A drive without temperature limits shows a bare em dash, not "—°".
+{
+  const pane = new El();
+  ctx.renderSmartPane({ name: '/dev/sda', details: {
+    model_name: 'X', protocol: 'SCSI', smart_passed: true, temperature_current: 30,
+  } }, pane);
+  assert.ok(!pane.innerHTML.includes('—°'), 'rendered em dash with degree symbol');
+  assert.ok(pane.innerHTML.includes('30°'), 'missing current temperature');
+}
+
 // 3b. Both live indicators flip together when an endpoint fails.
 {
   const nav = getById('nav-live');

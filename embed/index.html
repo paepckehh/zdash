@@ -2282,8 +2282,8 @@ body.is-hidden .spinner::after { animation-play-state: paused; }
         </div>
         <div class="tiles">
           <div class="tile"><div class="tile-label">Current</div><div class="tile-value ${d.temperature_critical && d.temperature_current >= d.temperature_critical ? 'crimson' : d.temperature_warning && d.temperature_current >= d.temperature_warning ? 'amber' : 'mint'}" style="font-size:1.3rem">${d.temperature_current != null ? d.temperature_current + '°' : '—'}</div></div>
-          <div class="tile"><div class="tile-label">Warn Limit</div><div class="tile-value amber">${d.temperature_warning || '—'}°</div></div>
-          <div class="tile"><div class="tile-label">Crit Limit</div><div class="tile-value crimson">${d.temperature_critical || '—'}°</div></div>
+          <div class="tile"><div class="tile-label">Warn Limit</div><div class="tile-value amber">${d.temperature_warning ? d.temperature_warning + '°' : '—'}</div></div>
+          <div class="tile"><div class="tile-label">Crit Limit</div><div class="tile-value crimson">${d.temperature_critical ? d.temperature_critical + '°' : '—'}</div></div>
         </div>
         <div class="bar-wrap">
           <div class="bar-head"><span>current vs critical</span><span>${d.temperature_current != null ? d.temperature_current + '°C' : '—'}</span></div>
