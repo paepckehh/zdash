@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log"
+	"net"
 	"net/http"
 	"os"
 	"runtime"
@@ -24,8 +25,6 @@ const (
 	procCPUInfo   = "/proc/cpuinfo"
 	procLoadAvg   = "/proc/loadavg"
 	procStat      = "/proc/stat"
-	procNetRoute  = "/proc/net/route"
-	procNetIPv4   = "/proc/net/fib_trie"
 	procRoot      = "/proc"
 	cpuFreqBase   = "/sys/devices/system/cpu/cpu0/cpufreq/scaling_min_freq"
 	cpuFreqMax    = "/sys/devices/system/cpu/cpu0/cpufreq/scaling_max_freq"
@@ -39,6 +38,21 @@ const (
 // dmiDir is the SMBIOS/DMI sysfs directory. A fixed kernel path in
 // production; a var so tests can point the DMI reads at a fixture tree.
 var dmiDir = "/sys/class/dmi/id"
+
+// Kernel paths kept as vars so tests can simulate restricted hosts.
+var (
+	procNetRoute   = "/proc/net/route"
+	procNetIPv4    = "/proc/net/fib_trie"
+	procDomainname = "/proc/sys/kernel/domainname"
+	// ifaceAddrs resolves a named interface's addresses (test seam).
+	ifaceAddrs = func(name string) ([]net.Addr, error) {
+		ifi, err := net.InterfaceByName(name)
+		if err != nil {
+			return nil, err
+		}
+		return ifi.Addrs()
+	}
+)
 
 // SysInfo holds a fastfetch-style snapshot of the host running zdash. Most
 // fields come from /proc on Linux; on OSes without /proc the corresponding
@@ -133,8 +147,9 @@ func fetchSysInfo(ctx context.Context) (*SysInfo, error) {
 
 	if h, err := os.Hostname(); err == nil {
 		s.Hostname = h
+		s.FQDN = fqdn(h, "")
 	}
-	if b, err := os.ReadFile("/proc/sys/kernel/domainname"); err == nil {
+	if b, err := os.ReadFile(procDomainname); err == nil {
 		s.FQDN = fqdn(s.Hostname, string(b))
 	}
 
@@ -242,7 +257,10 @@ func fetchSysInfo(ctx context.Context) (*SysInfo, error) {
 	if b, err := os.ReadFile(procNetRoute); err == nil {
 		if iface := parseDefaultRoute(b); iface != "" {
 			s.NetIface = iface
-			if fb, ferr := os.ReadFile(procNetIPv4); ferr == nil {
+			addrs, aerr := ifaceAddrs(iface)
+			if aerr == nil {
+				s.NetIPv4 = ipv4FromAddrs(addrs)
+			} else if fb, ferr := os.ReadFile(procNetIPv4); ferr == nil {
 				s.NetIPv4 = parseIPv4ForIface(fb, iface)
 			}
 		}
@@ -577,13 +595,30 @@ func parseDefaultRoute(raw []byte) string {
 	return ""
 }
 
+// ipv4FromAddrs returns the first non-loopback IPv4 address in addrs, or "".
+func ipv4FromAddrs(addrs []net.Addr) string {
+	for _, a := range addrs {
+		var ip net.IP
+		switch v := a.(type) {
+		case *net.IPNet:
+			ip = v.IP
+		case *net.IPAddr:
+			ip = v.IP
+		}
+		if v4 := ip.To4(); v4 != nil && !v4.IsLoopback() {
+			return v4.String()
+		}
+	}
+	return ""
+}
+
 // parseIPv4ForIface scans /proc/net/fib_trie for the first local, non-link
 // IPv4 address owned by iface. /proc/net/fib_trie does not name interfaces,
-// so this is a heuristic: it returns the first /32 host-LOCAL address that is
-// not 127.x and not 0.0.0.0. The file lists each address on a `|-- <ip>`
-// line followed by a `/32 host LOCAL` line, so the last seen `|--` entry is
-// remembered and emitted when the LOCAL marker appears. Returns "" when no
-// usable address is found.
+// so this is a fallback heuristic: it returns the first /32 host-LOCAL address
+// that is not 127.x and not 0.0.0.0. The file lists each address on a
+// `|-- <ip>` line followed by a `/32 host LOCAL` line, so the last seen `|--`
+// entry is remembered and emitted when the LOCAL marker appears. Returns ""
+// when no usable address is found.
 func parseIPv4ForIface(raw []byte, _ string) string {
 	lastIP := ""
 	for line := range strings.SplitSeq(string(raw), "\n") {

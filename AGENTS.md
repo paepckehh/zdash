@@ -137,11 +137,11 @@ From the repo root:
 `sysinfo.go` is the largest scraper (~600 lines) and aggregates a fastfetch-style host snapshot from `/proc` and `/sys`:
 
 - Parsers are split by source file: `parseOSRelease`, `parseMemInfo`, `parseCPUInfo`, `parseUptime`, `parseLoadAvg`, `parseBtime`, `parseDefaultRoute`, `parseIPv4ForIface`. Each takes raw bytes and returns scalar/struct fields, so they are unit-testable with canned fixtures (`testdata/fib_trie`, `testdata/route`, etc.).
-- `fetchSysInfo(ctx)` orchestrates the reads, honors context cancellation, and returns `*SysInfo` with a `timestamp_ms`. `FQDN` is built by the `fqdn(host, domain)` helper from the short hostname plus `/proc/sys/kernel/domainname`, tolerating an already-qualified hostname and the kernel's `(none)`/empty domain sentinel.
+- `fetchSysInfo(ctx)` orchestrates the reads, honors context cancellation, and returns `*SysInfo` with a `timestamp_ms`. `FQDN` is built by the `fqdn(host, domain)` helper from the short hostname plus `/proc/sys/kernel/domainname` (falling back to the bare hostname when the domain file is absent), tolerating an already-qualified hostname and the kernel's `(none)`/empty domain sentinel. The default-route interface's primary IPv4 comes from `net.InterfaceByName`/`Addrs`; `parseIPv4ForIface` is the fallback heuristic when the interface lookup fails.
 - SMBIOS identity comes from `var dmiDir` (`/sys/class/dmi/id`) — a var, not a const, so tests can point it at a fixture tree. Each field reads its own file: `sys_vendor`, `product_name`, `product_version`, and `product_family` for `host_family` (NOT `board_name`, which is a terse board code and was previously reported as the family).
 - `HandleSysInfoAPI` exposes the snapshot at `/api/sysinfo` (GET only).
-- Paths are fixed `/proc` + `/sys` constants — the layout is kernel-fixed, so (unlike `zpool`) there is no NixOS special-case and no resolver seam.
-- On non-Linux OSes the `runtime.GOOS` guards short-circuit most reads to empty values; the endpoint still responds 200 with whatever fields it could populate.
+- Kernel paths are fixed `/proc` + `/sys` paths; the few package vars (`dmiDir`, `procNetRoute`, `procNetIPv4`, `procDomainname`, `ifaceAddrs`) exist only as test seams. There is no NixOS special-case (unlike `zpool`) and no resolver seam.
+- On non-Linux OSes the `/proc` reads fail harmlessly (missing files are logged and leave fields zero); the endpoint still responds 200 with whatever fields it could populate.
 
 ## systemd deployment (systemd.nix / systemd-socket.nix)
 

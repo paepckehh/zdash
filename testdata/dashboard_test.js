@@ -124,6 +124,18 @@ vm.runInContext(bodyScript, ctx, { filename: 'index.html' });
 
 function run(expr) { return vm.runInContext(expr, ctx); }
 
+// Every column class used by a card must have a .grid > .col-N CSS rule,
+// otherwise the card silently falls back to the default half width.
+{
+  const cssText = html.match(/<style>([\s\S]*?)<\/style>/)[1];
+  const used = new Set();
+  for (const m of html.matchAll(/class="[^"]*\b(col-\d+)\b[^"]*"/g)) used.add(m[1]);
+  for (const col of used) {
+    assert.ok(new RegExp('\\.grid > \\.' + col + '\\b').test(cssText),
+      'missing CSS rule for ' + col);
+  }
+}
+
 // 1. renderATA must not claim SELF-TEST FAILED when no self-test log exists.
 {
   const attr = { id: 1, name: 'Raw_Read_Error_Rate', value: 100, worst: 100, thresh: 50, raw: 0, raw_string: '0' };

@@ -3,6 +3,8 @@ package zdash
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -314,6 +316,102 @@ func TestHandleSysInfoAPI_GET(t *testing.T) {
 	}
 	if got.Machine == "" {
 		t.Error("expected non-empty machine arch")
+	}
+}
+
+func TestFetchSysInfo_FQDN(t *testing.T) {
+	dir := t.TempDir()
+	host, _ := os.Hostname()
+	old := procDomainname
+	t.Cleanup(func() { procDomainname = old })
+
+	procDomainname = filepath.Join(dir, "missing")
+	s, err := fetchSysInfo(context.Background())
+	if err != nil {
+		t.Fatalf("fetchSysInfo: %v", err)
+	}
+	if want := fqdn(host, ""); s.FQDN != want {
+		t.Errorf("FQDN without domain file = %q, want bare hostname %q", s.FQDN, want)
+	}
+
+	domainFile := filepath.Join(dir, "domainname")
+	if err := os.WriteFile(domainFile, []byte("lan\n"), 0o644); err != nil {
+		t.Fatalf("write domainname: %v", err)
+	}
+	procDomainname = domainFile
+	s, err = fetchSysInfo(context.Background())
+	if err != nil {
+		t.Fatalf("fetchSysInfo: %v", err)
+	}
+	if want := fqdn(host, "lan"); s.FQDN != want {
+		t.Errorf("FQDN with domain file = %q, want %q", s.FQDN, want)
+	}
+}
+
+func TestIPv4FromAddrs(t *testing.T) {
+	addrs := []net.Addr{
+		&net.IPNet{IP: net.ParseIP("127.0.0.1"), Mask: net.CIDRMask(8, 32)},
+		&net.IPNet{IP: net.ParseIP("fe80::1"), Mask: net.CIDRMask(64, 128)},
+		&net.IPNet{IP: net.ParseIP("10.20.0.99"), Mask: net.CIDRMask(23, 32)},
+	}
+	if got := ipv4FromAddrs(addrs); got != "10.20.0.99" {
+		t.Errorf("ipv4FromAddrs = %q, want 10.20.0.99", got)
+	}
+	if got := ipv4FromAddrs([]net.Addr{&net.IPAddr{IP: net.ParseIP("192.168.1.5")}}); got != "192.168.1.5" {
+		t.Errorf("ipv4FromAddrs IPAddr = %q, want 192.168.1.5", got)
+	}
+	if ipv4FromAddrs(nil) != "" {
+		t.Error("ipv4FromAddrs(nil) should be empty")
+	}
+	if ipv4FromAddrs(addrs[:2]) != "" {
+		t.Error("loopback/IPv6-only addrs should yield empty IPv4")
+	}
+}
+
+func TestFetchSysInfo_PrimaryIPv4UsesDefaultIface(t *testing.T) {
+	dir := t.TempDir()
+	route := filepath.Join(dir, "route")
+	fib := filepath.Join(dir, "fib")
+	if err := os.WriteFile(route, readSysFixture(t, "route"), 0o644); err != nil {
+		t.Fatalf("write route: %v", err)
+	}
+	// fib_trie lists another interface's address first; it must not win.
+	other := []byte("Main:\n  +-- 0.0.0.0/0 3 0 0\n     |-- 172.17.0.1\n        /32 host LOCAL\n")
+	if err := os.WriteFile(fib, other, 0o644); err != nil {
+		t.Fatalf("write fib: %v", err)
+	}
+	oldRoute, oldFib, oldAddrs := procNetRoute, procNetIPv4, ifaceAddrs
+	t.Cleanup(func() {
+		procNetRoute, procNetIPv4, ifaceAddrs = oldRoute, oldFib, oldAddrs
+	})
+	procNetRoute, procNetIPv4 = route, fib
+	ifaceAddrs = func(name string) ([]net.Addr, error) {
+		if name != "enp2s0f0" {
+			return nil, errors.New("unexpected iface " + name)
+		}
+		return []net.Addr{
+			&net.IPNet{IP: net.ParseIP("10.20.0.99"), Mask: net.CIDRMask(23, 32)},
+		}, nil
+	}
+	s, err := fetchSysInfo(context.Background())
+	if err != nil {
+		t.Fatalf("fetchSysInfo: %v", err)
+	}
+	if s.NetIface != "enp2s0f0" || s.NetIPv4 != "10.20.0.99" {
+		t.Errorf("NetIface/NetIPv4 = %q/%q, want enp2s0f0/10.20.0.99", s.NetIface, s.NetIPv4)
+	}
+
+	// When interface lookup fails, fall back to the fib_trie heuristic.
+	ifaceAddrs = func(string) ([]net.Addr, error) { return nil, errors.New("no iface") }
+	if err := os.WriteFile(fib, readSysFixture(t, "fib_trie"), 0o644); err != nil {
+		t.Fatalf("write fib fallback: %v", err)
+	}
+	s, err = fetchSysInfo(context.Background())
+	if err != nil {
+		t.Fatalf("fetchSysInfo fallback: %v", err)
+	}
+	if s.NetIPv4 != "10.20.0.99" {
+		t.Errorf("fallback NetIPv4 = %q, want 10.20.0.99", s.NetIPv4)
 	}
 }
 
