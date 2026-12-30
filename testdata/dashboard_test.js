@@ -172,6 +172,20 @@ function run(expr) { return vm.runInContext(expr, ctx); }
   assert.strictEqual(cells[47].miss.style.height, '0%', 'stale miss bar not cleared');
 }
 
+// 3b. Both live indicators flip together when an endpoint fails.
+{
+  const nav = getById('nav-live');
+  const dash = getById('dash-live');
+  nav.textContent = 'live'; dash.textContent = 'live';
+  nav.classList.remove('err'); dash.classList.remove('err');
+  ctx.setLive(false);
+  assert.ok(nav.classList.contains('err') && nav.textContent === 'offline', 'nav live pill not offline');
+  assert.ok(dash.classList.contains('err') && dash.textContent === 'offline', 'header live pill not offline');
+  ctx.setLive(true);
+  assert.ok(!nav.classList.contains('err') && nav.textContent === 'live', 'nav live pill not restored');
+  assert.ok(!dash.classList.contains('err') && dash.textContent === 'live', 'header live pill not restored');
+}
+
 // 4. Removing the active SMART device tab falls back to the system tab.
 (async () => {
   const dev = (name) => ({ name, type: 'scsi', protocol: 'SCSI', ok: true, details: null, error: 'x' });

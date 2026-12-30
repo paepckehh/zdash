@@ -314,9 +314,10 @@ func smartctlFailure(prefix string, info smartctlInfo, cause error) error {
 // carries device information (a failing drive still does; an unable-to-detect
 // or permission error JSON does not).
 func rawSmartHasData(raw *rawSmartAll) bool {
+	// Device name/type metadata can appear even when the open failed, so
+	// require actual drive identity or SMART data.
 	return raw.ModelName != "" || raw.ModelFamily != "" || raw.SerialNumber != "" ||
-		raw.Firmware != "" || raw.FormFactor.Name != "" || raw.RotationRate != 0 ||
-		raw.UserCapacity.Bytes != 0 || raw.Device.Type != "" || raw.Device.Protocol != "" ||
+		raw.Firmware != "" || raw.RotationRate != 0 || raw.UserCapacity.Bytes != 0 ||
 		raw.SmartStatus.Passed || raw.Temperature.Current != 0 ||
 		raw.PowerOnTime.Hours != 0 || raw.PowerCycleCount != 0 ||
 		raw.NVMeHealth != nil || raw.ATAAttributes != nil || raw.ATASelfTestLog != nil

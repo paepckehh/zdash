@@ -717,7 +717,7 @@ body.is-hidden .spinner::after { animation-play-state: paused; }
           <h2 id="page-title">System</h2>
           <div id="page-sub" class="page-sub">host · kernel · memory · cpu</div>
         </div>
-        <span class="live">live</span>
+        <span class="live" id="dash-live">live</span>
       </div>
       <div class="dash-meta">
         <span id="dash-uptime">— uptime</span>
@@ -2424,10 +2424,12 @@ body.is-hidden .spinner::after { animation-play-state: paused; }
   }
 
   function setLive(ok) {
-    const el = document.getElementById('nav-live');
-    if (!el || el.classList.contains('err') === !ok) return;
-    el.classList.toggle('err', !ok);
-    setTxt(el, ok ? 'live' : 'offline');
+    for (const id of ['nav-live', 'dash-live']) {
+      const el = document.getElementById(id);
+      if (!el || el.classList.contains('err') === !ok) continue;
+      el.classList.toggle('err', !ok);
+      setTxt(el, ok ? 'live' : 'offline');
+    }
   }
 
   let refreshing = false;

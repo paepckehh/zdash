@@ -524,6 +524,18 @@ func TestFetchSmartDevice_ErrorJSONIsFatal(t *testing.T) {
 	}
 }
 
+func TestFetchSmartDevice_DeviceMetadataOnlyErrorJSONIsFatal(t *testing.T) {
+	// smartctl with an explicit -d type on an unopenable device emits a
+	// device block (name/type/protocol) but no drive data and exits 2.
+	payload := `{"smartctl":{"exit_status":2},"device":{"name":"/dev/null","info_name":"/dev/null","type":"ata","protocol":"ATA"}}`
+	bin := writeSmartScript(t, "cat <<'EOF'\n"+payload+"\nEOF\nexit 2")
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if _, err := fetchSmartDevice(ctx, bin, "/dev/null"); err == nil {
+		t.Fatal("expected error for device-metadata-only JSON, got nil")
+	}
+}
+
 func TestFetchSmartScan_ErrorJSONIsFatal(t *testing.T) {
 	payload := `{"smartctl":{"exit_status":1,"messages":[{"string":"scan failed: permission denied","severity":"error"}]}}`
 	bin := writeSmartScript(t, "cat <<'EOF'\n"+payload+"\nEOF\nexit 1")
