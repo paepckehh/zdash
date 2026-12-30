@@ -980,8 +980,16 @@ body.is-hidden .spinner::after { animation-play-state: paused; }
      server. Resolving against document.baseURI makes every poll hit the
      origin that served the page. */
   function api(name) {
-    try { return new URL('api/' + name, document.baseURI).href; }
-    catch { return 'api/' + name; }
+    try {
+      const base = new URL(document.baseURI);
+      /* An extensionless subpath served without a trailing slash ("/zdash")
+         would resolve "api/x" to the origin root; treat it as a directory. */
+      if (!base.pathname.endsWith('/') &&
+          !base.pathname.split('/').pop().includes('.')) {
+        base.pathname += '/';
+      }
+      return new URL('api/' + name, base).href;
+    } catch { return 'api/' + name; }
   }
 
   /* fetch + decode JSON with a hard deadline so a hung endpoint cannot

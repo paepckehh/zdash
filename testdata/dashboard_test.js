@@ -114,6 +114,7 @@ const ctx = vm.createContext({
   clearTimeout: () => {},
   AbortSignal: { timeout: () => undefined },
   fetch: () => pending,
+  URL,
   console,
 });
 vm.runInContext(bodyScript, ctx, { filename: 'index.html' });
@@ -184,6 +185,21 @@ function run(expr) { return vm.runInContext(expr, ctx); }
   ctx.setLive(true);
   assert.ok(!nav.classList.contains('err') && nav.textContent === 'live', 'nav live pill not restored');
   assert.ok(!dash.classList.contains('err') && dash.textContent === 'live', 'header live pill not restored');
+}
+
+// 3c. api() resolves endpoints under every proxy subpath shape.
+{
+  const cases = [
+    ['http://host/', 'http://host/api/zpool'],
+    ['http://host/zdash/', 'http://host/zdash/api/zpool'],
+    ['http://host/zdash', 'http://host/zdash/api/zpool'],
+    ['http://host/zdash/index.html', 'http://host/zdash/api/zpool'],
+    ['http://host/zdash?x=1', 'http://host/zdash/api/zpool'],
+  ];
+  for (const [base, want] of cases) {
+    vm.runInContext('document.baseURI = ' + JSON.stringify(base), ctx);
+    assert.strictEqual(ctx.api('zpool'), want, 'api() base ' + base);
+  }
 }
 
 // 4. Removing the active SMART device tab falls back to the system tab.
