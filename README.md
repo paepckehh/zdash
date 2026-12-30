@@ -94,7 +94,7 @@ Screenshots are captured from the real embedded dashboard using canned fixtures,
 | **Pools** | State, capacity, fragmentation, dedup ratio, health, recursive vdev tree with per-disk state and paths, total/allocated/free per pool |
 | **SMART** | Per-drive tabs, model/serial/firmware/capacity/form factor/transport, temperature with warn/crit limits, power-on hours and cycles, NVMe endurance/spare/media errors/unsafe shutdowns, ATA attributes with threshold and raw-value highlighting, last self-test result |
 | **ARC** | Hit ratio, hits/misses since module load, live traffic stream, hit-ratio sparkline, ARC size vs target vs max, MRU/MFU and ghost hits, demand vs prefetch hit rates, data/metadata/header/dbuf/dnode breakdown, eviction count, L2ARC size/hit rate/device count |
-| **UI** | Light and dark themes, glassmorphic cards, animated donut gauges and bars, 3D KPI tiles, tabbed navigation, per-drive tabs, live/offline pill, manual refresh button, responsive layout, reduced-motion support |
+| **UI** | Light and dark themes, sticky sidebar navigation, responsive top bar, KPI cards with per-tab accents, animated donut gauges and bars, per-drive tabs, live/offline indicators, manual refresh (button or `r`), responsive layout, reduced-motion support |
 | **Ops** | Zero-dependency static binary, embedded assets, session-scoped TTL cache, singleflight fetches, 4-minute session ceiling, capability-driven tab hiding, subpath/reverse-proxy-safe URLs, structured JSON APIs |
 
 ### 🆕 The latest bits
@@ -104,7 +104,7 @@ Screenshots are captured from the real embedded dashboard using canned fixtures,
 - **Five-slot KPI strip:** the numbers that matter for the active tab, mounted once and updated in place, with per-tab accents and progress bars.
 - **Per-drive SMART tabs:** NVMe and ATA get purpose-built views, including an attribute table that highlights reallocated sectors, pending sectors, and failed self-tests.
 - **Capability-aware navigation:** no ZFS kernel? Pools and ARC tabs disappear. No `smartctl`? SMART tabs disappear. No error banners, no dead tabs.
-- **Dark-mode matrix rain:** a subtle, throttled, reduced-motion-aware canvas ambient. It does not fire in light mode and it does not run at 60 fps for a 0.05-opacity effect.
+- **Console layout:** sticky sidebar navigation that grows a tab per SMART drive, a header with uptime and refresh status, and card-based telemetry with per-tab KPI accents.
 - **Proxy-safe polling:** all API URLs resolve relative to `document.baseURI`, so a reverse proxy or subpath deployment works without rewriting JavaScript.
 - **Session ceiling:** a continuously connected client is force-closed after 4 minutes so the process can park or exit; the client reconnects on its next poll, and an active endpoint gets a fresh capped window.
 - **FQDN and SMBIOS identity:** the header shows `host.domain`, not just the short hostname.
@@ -194,9 +194,9 @@ A continuously connected client is capped at **4 minutes**. When the cap fires, 
 - One self-contained HTML payload per browser, then cached. The entire UI is a single file: no framework, no build step, no `node_modules`, no external asset requests.
 - After that, four small JSON responses every 5 seconds (a few KB total). Each carries an `ETag` and `Cache-Control: no-cache`, so an endpoint whose payload did not change answers `304` with no body: nothing to download, parse, or render.
 - The UI is mount-once/update-in-place for cards, KPI tiles, donuts, bars, and sparklines. CSS transitions do the animating, not DOM churn, and re-rendered lists (host rows, vdevs, SMART panes) are skipped when their markup is unchanged.
-- A hidden tab pauses polling, stops the ambient canvas, and pauses decorative animation. The server's 30-second idle timeout drops the dormant keep-alive socket, the process deep-sleeps, and the tab's next poll on becoming visible reconnects instantly.
-- `prefers-reduced-motion` disables the matrix rain and all decorative transitions; `prefers-color-scheme` picks the initial theme when no explicit choice is saved.
-- Constrained clients (few cores, little RAM, save-data, metered link) automatically get the same layout in a reduced-effects tier: no backdrop blur, no ambient blobs, no matrix canvas, no 3D hovers, no infinite shimmer.
+- A hidden tab pauses polling and decorative animation. The server's 30-second idle timeout drops the dormant keep-alive socket, the process deep-sleeps, and the tab's next poll on becoming visible reconnects instantly.
+- `prefers-reduced-motion` disables all decorative transitions; `prefers-color-scheme` picks the initial theme when no explicit choice is saved.
+- Constrained clients (few cores, little RAM, save-data, metered link) automatically get the same layout in a reduced-effects tier: no backdrop blur, no background grid, no hover lift.
 
 ---
 
@@ -249,7 +249,7 @@ flowchart LR
 1. **Startup:** `cmd/zdash/main.go` builds an `http.Server` with explicit read/write/idle timeouts, registers Go 1.22 method-aware routes (non-GET gets an automatic 405), wires the `ConnState` session hook, parks the runtime, and enters deep sleep. Nothing is scraped at boot: no `zpool`, no `smartctl`, no `/proc` read.
 2. **Session:** the first connection wakes the runtime and starts the refresher. A 5-second loop keeps every endpoint warm on its TTL schedule (zpool/arc/sysinfo 6 s, SMART 60 s). The last closed connection stops the loop and drops the cache.
 3. **Requests:** handlers answer from the warmed cache. Concurrent refreshes of one endpoint dedupe into a single fetch. Fetches survive disconnecting clients (`context.WithoutCancel`); waiters whose client dies fall back to the newest stale snapshot or a 503 JSON error. Every `200` carries an `ETag`, so a poll that replays `If-None-Match` gets a bodyless `304` when the payload did not change.
-4. **Rendering:** the dashboard probes `/api/sysinfo` first for capabilities, then fetches pools, ARC, and SMART in parallel. Cards mount once under stable keys; each poll mutates text, widths, attributes, and classes in place. The nav pill flips to a red *offline* state if any enabled endpoint fails.
+4. **Rendering:** the dashboard probes `/api/sysinfo` first for capabilities, then fetches pools, ARC, and SMART in parallel. Cards mount once under stable keys; each poll mutates text, widths, attributes, and classes in place. The live indicators flip to a red *offline* state if any enabled endpoint fails.
 5. **Degradation:** failed subprocesses, unparseable files, and missing `/proc`/`/sys` entries degrade to empty fields or JSON error bodies. The server never crashes because a drive went to sleep.
 
 <details>
