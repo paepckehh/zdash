@@ -132,14 +132,24 @@ type ATASelfTest struct {
 	Hours        int    `json:"hours,omitempty"`
 }
 
+// smartctlInfo is the common `smartctl` header block (version, exit status,
+// diagnostic messages) present in scan and --xall JSON output.
+type smartctlInfo struct {
+	Version    []int             `json:"version"`
+	ExitStatus int               `json:"exit_status"`
+	Messages   []smartctlMessage `json:"messages"`
+}
+
+type smartctlMessage struct {
+	String   string `json:"string"`
+	Severity string `json:"severity"`
+}
+
 // rawSmartScan maps `smartctl --scan --json` output. Only the fields the
 // dashboard reads are decoded; unknown keys are ignored.
 type rawSmartScan struct {
-	Smartctl struct {
-		Version    []int `json:"version"`
-		ExitStatus int   `json:"exit_status"`
-	} `json:"smartctl"`
-	Devices []SmartScanDevice `json:"devices"`
+	Smartctl smartctlInfo      `json:"smartctl"`
+	Devices  []SmartScanDevice `json:"devices"`
 }
 
 // SmartScanDevice is one entry from the scan devices array.
@@ -154,10 +164,11 @@ type SmartScanDevice struct {
 // seam: the public SmartDetails is built from it via parseSmartAll. Keeping a
 // raw struct here makes the parser testable with canned fixtures.
 type rawSmartAll struct {
-	ModelName    string `json:"model_name"`
-	ModelFamily  string `json:"model_family"`
-	SerialNumber string `json:"serial_number"`
-	Firmware     string `json:"firmware_version"`
+	Smartctl     smartctlInfo `json:"smartctl"`
+	ModelName    string       `json:"model_name"`
+	ModelFamily  string       `json:"model_family"`
+	SerialNumber string       `json:"serial_number"`
+	Firmware     string       `json:"firmware_version"`
 	FormFactor   struct {
 		Name string `json:"name"`
 	} `json:"form_factor"`
@@ -262,17 +273,53 @@ func smartctlVersion(v []int) string {
 func fetchSmartScan(ctx context.Context, bin string) (*rawSmartScan, error) {
 	cmd := exec.CommandContext(ctx, bin, "--scan", "--json")
 	out, err := cmd.Output()
-	// smartctl exits non-zero for some conditions while still emitting
-	// valid JSON (mirroring fetchSmartDevice); only a totally empty output
-	// is treated as a scan failure.
 	if err != nil && len(out) == 0 {
 		return nil, fmt.Errorf("smartctl scan exec: %w", err)
 	}
 	var data rawSmartScan
-	if err := json.Unmarshal(out, &data); err != nil {
-		return nil, fmt.Errorf("parse smartctl scan json: %w", err)
+	if jerr := json.Unmarshal(out, &data); jerr != nil {
+		return nil, fmt.Errorf("parse smartctl scan json: %w", jerr)
+	}
+	// Non-zero exit with a device list is fine (some scans report warnings),
+	// but an error-only JSON object is a failed scan.
+	if err != nil && len(data.Devices) == 0 {
+		return nil, smartctlFailure("smartctl scan exec", data.Smartctl, err)
 	}
 	return &data, nil
+}
+
+// smartctlFailure renders the first smartctl diagnostic message as the error,
+// falling back to the subprocess error when the JSON carries no message.
+func smartctlFailure(prefix string, info smartctlInfo, cause error) error {
+	msg := ""
+	for _, m := range info.Messages {
+		if m.String == "" {
+			continue
+		}
+		if m.Severity == "error" {
+			msg = m.String
+			break
+		}
+		if msg == "" {
+			msg = m.String
+		}
+	}
+	if msg != "" {
+		return fmt.Errorf("%s: %s", prefix, msg)
+	}
+	return fmt.Errorf("%s: %w", prefix, cause)
+}
+
+// rawSmartHasData reports whether a non-zero-exit smartctl JSON actually
+// carries device information (a failing drive still does; an unable-to-detect
+// or permission error JSON does not).
+func rawSmartHasData(raw *rawSmartAll) bool {
+	return raw.ModelName != "" || raw.ModelFamily != "" || raw.SerialNumber != "" ||
+		raw.Firmware != "" || raw.FormFactor.Name != "" || raw.RotationRate != 0 ||
+		raw.UserCapacity.Bytes != 0 || raw.Device.Type != "" || raw.Device.Protocol != "" ||
+		raw.SmartStatus.Passed || raw.Temperature.Current != 0 ||
+		raw.PowerOnTime.Hours != 0 || raw.PowerCycleCount != 0 ||
+		raw.NVMeHealth != nil || raw.ATAAttributes != nil || raw.ATASelfTestLog != nil
 }
 
 // fetchSmartDevice runs `smartctl --xall --json <dev>` and normalises the
@@ -287,8 +334,13 @@ func fetchSmartDevice(ctx context.Context, bin, dev string) (*SmartDetails, erro
 		return nil, fmt.Errorf("smartctl exec %s: %w", dev, err)
 	}
 	var raw rawSmartAll
-	if err := json.Unmarshal(out, &raw); err != nil {
-		return nil, fmt.Errorf("parse smartctl json %s: %w", dev, err)
+	if jerr := json.Unmarshal(out, &raw); jerr != nil {
+		return nil, fmt.Errorf("parse smartctl json %s: %w", dev, jerr)
+	}
+	// A failing drive exits non-zero with full device data and must still be
+	// reported; an error-only JSON object is a failed probe.
+	if err != nil && !rawSmartHasData(&raw) {
+		return nil, smartctlFailure("smartctl exec "+dev, raw.Smartctl, err)
 	}
 	return parseSmartAll(&raw), nil
 }

@@ -510,6 +510,32 @@ func TestFetchSmartScan_ExitNonzeroWithOutputIsNotFatal(t *testing.T) {
 	}
 }
 
+func TestFetchSmartDevice_ErrorJSONIsFatal(t *testing.T) {
+	// A non-zero smartctl exit with an error-only JSON object (no device
+	// fields) must fail the probe instead of yielding a fake empty device.
+	payload := `{"smartctl":{"exit_status":1,"messages":[{"string":"/dev/sda: Unable to detect device type","severity":"error"}]}}`
+	bin := writeSmartScript(t, "cat <<'EOF'\n"+payload+"\nEOF\nexit 1")
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if _, err := fetchSmartDevice(ctx, bin, "/dev/sda"); err == nil {
+		t.Fatal("expected error for error-only smartctl JSON, got nil")
+	} else if !strings.Contains(err.Error(), "Unable to detect device type") {
+		t.Errorf("err = %q, want smartctl diagnostic message", err)
+	}
+}
+
+func TestFetchSmartScan_ErrorJSONIsFatal(t *testing.T) {
+	payload := `{"smartctl":{"exit_status":1,"messages":[{"string":"scan failed: permission denied","severity":"error"}]}}`
+	bin := writeSmartScript(t, "cat <<'EOF'\n"+payload+"\nEOF\nexit 1")
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if _, err := fetchSmartScan(ctx, bin); err == nil {
+		t.Fatal("expected error for error-only scan JSON, got nil")
+	} else if !strings.Contains(err.Error(), "permission denied") {
+		t.Errorf("err = %q, want smartctl diagnostic message", err)
+	}
+}
+
 func TestFetchSmartDevice_ExitNonzeroWithOutputIsNotFatal(t *testing.T) {
 	// A failing drive makes smartctl exit non-zero while the JSON still
 	// carries the failing health status the dashboard must surface.
