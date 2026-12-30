@@ -212,6 +212,15 @@ function run(expr) { return vm.runInContext(expr, ctx); }
   }
 }
 
+// 3d. Failed SMART probes must not report "All healthy" in the KPI strip.
+{
+  run("activeTab = 'smart-dev'; state.latest.smart = { devices: [{ name: '/dev/sda', ok: false, error: 'denied', details: null }] }; renderKPIs();");
+  const health = vm.runInContext("kpiSlots[1].querySelector('.js-kvalue').textContent", ctx);
+  assert.notStrictEqual(health, 'All healthy', 'failed probes reported as healthy');
+  assert.ok(health.includes('1'), 'unhealthy probe not counted: ' + health);
+  run("activeTab = 'system';");
+}
+
 // 4. Removing the active SMART device tab falls back to the system tab.
 (async () => {
   const dev = (name) => ({ name, type: 'scsi', protocol: 'SCSI', ok: true, details: null, error: 'x' });

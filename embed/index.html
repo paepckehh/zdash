@@ -1297,7 +1297,7 @@ body.is-hidden .spinner::after { animation-play-state: paused; }
       const devs = smart.devices;
       const probed = devs.filter(d => d.details);
       const passed = probed.filter(d => d.details.smart_passed).length;
-      const unhealthy = probed.filter(d => healthClassForSmart(d.details) !== 'b-online').length;
+      const unhealthy = devs.filter(d => healthClassForSmart(d.details) !== 'b-online').length;
       const temps = probed.map(d => d.details.temperature_current).filter(t => t > 0);
       const avgTemp = temps.length ? temps.reduce((a, b) => a + b, 0) / temps.length : null;
       let oldestPoh = 0, oldestName = '—';
