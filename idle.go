@@ -212,17 +212,19 @@ func (g *idleGate) trySleep() {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	g.timer = nil
+	if g.sleeping {
+		return
+	}
+	if g.conns.Load() != 0 {
+		// A connection is (or just became) live. An already-armed cap
+		// stays untouched (never extend a session window); only a missing
+		// cap is armed so a forgetful client cannot stay awake forever.
+		g.armSessionLocked()
+		return
+	}
 	if g.sess != nil {
 		g.sess.Stop()
 		g.sess = nil
-	}
-	if g.sleeping || g.conns.Load() != 0 {
-		// A connection is (or just became) live, so the gate must stay
-		// awake — but the session cap that conn arrived under was just
-		// cancelled above and will never fire again. Re-arm it, otherwise
-		// a forgetful client could hold the process awake indefinitely.
-		g.armSessionLocked()
-		return
 	}
 	g.sleeping = true
 	log.Printf("💤 no active session — deep sleep")
@@ -270,10 +272,16 @@ func (g *idleGate) endSession() {
 		conns = append(conns, c)
 	}
 	clear(g.liveConns)
-	g.mu.Unlock()
 	if len(conns) == 0 {
+		// A connection can be counted by StateNew before its liveConns
+		// insert: keep that active endpoint capped.
+		if g.conns.Load() != 0 {
+			g.armSessionLocked()
+		}
+		g.mu.Unlock()
 		return
 	}
+	g.mu.Unlock()
 	log.Printf("⏳  session reached %s cap — closing %d connection(s) to park", g.maxSession, len(conns))
 	for _, c := range conns {
 		if c != nil {

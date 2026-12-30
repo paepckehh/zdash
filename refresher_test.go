@@ -198,6 +198,106 @@ func TestRefresher_InflightFetchNotCachedAfterDeactivate(t *testing.T) {
 	r.mu.Unlock()
 }
 
+// A new session must not join an in-flight fetch left over from the
+// previous session (its bytes predate the session and are not cached).
+func TestRefresher_NewSessionDoesNotJoinPreviousInflight(t *testing.T) {
+	type result struct {
+		body   string
+		status int
+	}
+	oldStarted, newStarted := make(chan struct{}), make(chan struct{})
+	releaseOld, releaseNew := make(chan struct{}), make(chan struct{})
+	var oldOnce, newOnce sync.Once
+	release := func(once *sync.Once, ch chan struct{}) { once.Do(func() { close(ch) }) }
+	t.Cleanup(func() {
+		release(&oldOnce, releaseOld)
+		release(&newOnce, releaseNew)
+	})
+
+	var calls atomic.Int64
+	r := &refresher{
+		ttls: map[string]time.Duration{"k": time.Hour},
+		producers: map[string]producer{
+			"k": func(context.Context) ([]byte, int) {
+				switch calls.Add(1) {
+				case 1:
+					close(oldStarted)
+					<-releaseOld
+					return []byte(`{"gen":"old"}`), http.StatusOK
+				case 2:
+					close(newStarted)
+					<-releaseNew
+					return []byte(`{"gen":"new"}`), http.StatusOK
+				default:
+					return []byte(`{"gen":"other"}`), http.StatusOK
+				}
+			},
+		},
+		tick:     time.Hour,
+		entries:  make(map[string]*refreshEntry),
+		inflight: make(map[string]*fetchCall),
+	}
+
+	oldDone := make(chan result, 1)
+	go func() {
+		b, st := r.get(context.Background(), "k")
+		oldDone <- result{string(b), st}
+	}()
+	<-oldStarted
+
+	r.setActive(false)
+
+	// Open the next session's stop channel without starting its loop.
+	r.mu.Lock()
+	r.active = true
+	r.stop = make(chan struct{})
+	r.mu.Unlock()
+	t.Cleanup(func() {
+		r.mu.Lock()
+		if r.stop != nil {
+			select {
+			case <-r.stop:
+			default:
+				close(r.stop)
+			}
+		}
+		r.mu.Unlock()
+	})
+
+	newDone := make(chan result, 1)
+	go func() {
+		b, st := r.get(context.Background(), "k")
+		newDone <- result{string(b), st}
+	}()
+
+	select {
+	case <-newStarted:
+	case <-time.After(2 * time.Second):
+		release(&oldOnce, releaseOld)
+		t.Fatal("new session joined the previous session's in-flight fetch")
+	}
+
+	// Completing the stale fetch must not delete the new session's call
+	// from the inflight map.
+	release(&oldOnce, releaseOld)
+	old := <-oldDone
+	if old.body != `{"gen":"old"}` || old.status != http.StatusOK {
+		t.Fatalf("old get = %q/%d", old.body, old.status)
+	}
+	r.mu.Lock()
+	inflight := r.inflight["k"] != nil
+	r.mu.Unlock()
+	if !inflight {
+		t.Error("completed stale fetch removed the new session's inflight entry")
+	}
+
+	release(&newOnce, releaseNew)
+	fresh := <-newDone
+	if fresh.body != `{"gen":"new"}` || fresh.status != http.StatusOK {
+		t.Errorf("new get = %q/%d, want fresh body/200", fresh.body, fresh.status)
+	}
+}
+
 func TestRefresher_WaiterGets503OnContextCancelWithoutSnapshot(t *testing.T) {
 	var calls atomic.Int64
 	r := &refresher{

@@ -554,6 +554,8 @@ body::after {
 .smart-table .t-ok { color: var(--mint); }
 .smart-table .t-warn { color: var(--amber-warn); font-weight: 700; }
 .smart-table .t-crit { color: var(--crimson); font-weight: 700; }
+.smart-table tr.row-warn { background: rgba(217,119,6,0.08); }
+.smart-table tr.row-crit { background: rgba(220,38,38,0.08); }
 
 /* fastfetch-style key/value rows (host card) */
 .fastfetch-logo {
@@ -1082,6 +1084,16 @@ body.is-hidden .spinner::after { animation-play-state: paused; }
       if (key.startsWith(prefix)) { if (el.isConnected) el.remove(); keyedEls.delete(key); }
     }
   }
+  /* An error state replaces one grid's innerHTML wholesale. keyedEls still
+     holds the cards that just got wiped, and the next mountKeyed finds them
+     disconnected, re-appends and duplicates. Sweep every keyed node that
+     lived in that grid before the DOM is replaced. */
+  function forgetKeyedIn(el) {
+    if (!el) return;
+    for (const [key, node] of keyedEls) {
+      if (node === el || (node.parentNode && el.contains(node))) keyedEls.delete(key);
+    }
+  }
 
   /* donut: one SVG per gauge; segments update in place so the
      stroke-dasharray transition animates between polls */
@@ -1103,6 +1115,7 @@ body.is-hidden .spinner::after { animation-play-state: paused; }
     segments.forEach((seg, i) => {
       const c = svg.querySelector('.dseg-' + i);
       if (!c) return;
+      if (seg.color && c.style.stroke !== seg.color) c.style.stroke = seg.color;
       const len = Math.max(0, Math.min(seg.value, 100)) / 100 * DONUT_C;
       c.setAttribute('stroke-dasharray', `${len} ${DONUT_C - len}`);
       c.setAttribute('stroke-dashoffset', `${-offset}`);
@@ -1572,8 +1585,9 @@ body.is-hidden .spinner::after { animation-play-state: paused; }
     } catch (err) {
       state.latest.sys = null;
       const el = document.getElementById('sys-state');
-      document.getElementById('sys-grid').innerHTML = '';
-      dropKeyed('sys:');
+      const grid = document.getElementById('sys-grid');
+      forgetKeyedIn(grid);
+      grid.innerHTML = '';
       el.innerHTML = stateErr('failed to load system data', err.message);
       return null;
     }
@@ -1618,7 +1632,7 @@ body.is-hidden .spinner::after { animation-play-state: paused; }
         </div>
         <div class="gauge-row">
           <div class="donut">
-            ${donutSVG([{ color: 'var(--bar-bg)' }, { color: 'var(--bar-bg)' }])}
+            ${donutSVG([{ color: C.amberSoft }, { color: 'var(--bar-bg)' }])}
             <div class="donut-center">
               <div class="donut-pct js-cappct"></div>
               <div class="donut-label">used</div>
@@ -1693,8 +1707,9 @@ body.is-hidden .spinner::after { animation-play-state: paused; }
     } catch (err) {
       state.latest.pools = null;
       const el = document.getElementById('pools-state');
-      document.getElementById('pools-grid').innerHTML = '';
-      dropKeyed('pool:');
+      const grid = document.getElementById('pools-grid');
+      forgetKeyedIn(grid);
+      grid.innerHTML = '';
       el.innerHTML = stateErr('failed to load pool data', err.message);
       return null;
     }
@@ -1704,8 +1719,8 @@ body.is-hidden .spinner::after { animation-play-state: paused; }
     const grid = document.getElementById('pools-grid');
     const stateEl = document.getElementById('pools-state');
     if (!data || !data.pools || Object.keys(data.pools).length === 0) {
+      forgetKeyedIn(grid);
       grid.innerHTML = '';
-      dropKeyed('pool:');
       stateEl.innerHTML = 'no pools found or command returned empty data.';
       return;
     }
@@ -1776,6 +1791,9 @@ body.is-hidden .spinner::after { animation-play-state: paused; }
       badge.textContent = (hitPct >= 0 ? hitPct.toFixed(2) : '—') + '% hit';
       badge.className = 'badge ' +
         (hitPct > 70 ? 'b-online' : hitPct > 40 ? 'b-degraded' : 'b-offline');
+    } else if (badge) {
+      badge.textContent = '— hit';
+      badge.className = 'badge b-neutral';
     }
     const countEl = document.getElementById('arc-stream-count');
     if (countEl) countEl.textContent = streamBuckets.length + ' samples';
@@ -2064,14 +2082,17 @@ body.is-hidden .spinner::after { animation-play-state: paused; }
       return data;
     } catch (err) {
       state.latest.arc = null;
-      prevHits = prevMisses = null;
       /* A failed poll must not leave the live stream showing stale traffic
          as if it were current. */
+      prevHits = prevMisses = null;
+      hitHistory.length = 0;
       streamBuckets.length = 0;
       streamScaleRef = 1;
       const el = document.getElementById('arc-state');
-      document.getElementById('arc-grid').innerHTML = '';
-      dropKeyed('arc:');
+      const grid = document.getElementById('arc-grid');
+      forgetKeyedIn(grid);
+      grid.innerHTML = '';
+      renderStream();
       el.innerHTML = stateErr('failed to load ARC data', err.message);
       return null;
     }
@@ -2189,9 +2210,9 @@ body.is-hidden .spinner::after { animation-play-state: paused; }
         </tr>`;
     }).join('');
     const st = a.self_test || {};
-    const stBadge = st.passed === false
-      ? '<span class="badge b-offline">SELF-TEST FAILED</span>'
-      : st.passed ? '<span class="badge b-online">SELF-TEST PASSED</span>' : '';
+    const stBadge = !st.status ? ''
+      : st.passed ? '<span class="badge b-online">SELF-TEST PASSED</span>'
+        : '<span class="badge b-offline">SELF-TEST FAILED</span>';
     const stNote = st.status
       ? `last self-test: ${escapeHTML(st.status)}${st.hours ? ' · ' + fmtNum(st.hours) + 'h ago' : ''}`
       : '';
@@ -2374,13 +2395,19 @@ body.is-hidden .spinner::after { animation-play-state: paused; }
           tabsNav.insertBefore(ordered[i], tabsNav.children[i]);
         }
       }
+      let activeRemoved = false;
       for (const [name, btn] of [...smartTabs]) {
         if (!seen.has(name)) {
+          if (activeTab === 'smart-' + sanitizeTabId(name)) activeRemoved = true;
           if (btn) btn.remove();
           const pane = document.getElementById('pane-' + 'smart-' + sanitizeTabId(name));
           if (pane) pane.remove();
           smartTabs.delete(name);
         }
+      }
+      if (activeRemoved) {
+        const sysTab = document.querySelector('.tab[data-tab="system"]');
+        if (sysTab) sysTab.click();
       }
       return data;
     } catch (err) {
@@ -2397,10 +2424,9 @@ body.is-hidden .spinner::after { animation-play-state: paused; }
 
   function setLive(ok) {
     const el = document.getElementById('nav-live');
-    if (el) {
-      el.classList.toggle('err', !ok);
-      setTxt(el, ok ? 'live' : 'offline');
-    }
+    if (!el || el.classList.contains('err') === !ok) return;
+    el.classList.toggle('err', !ok);
+    setTxt(el, ok ? 'live' : 'offline');
   }
 
   let refreshing = false;
@@ -2412,7 +2438,7 @@ body.is-hidden .spinner::after { animation-play-state: paused; }
     const fab = document.getElementById('fab');
     fab.classList.add('refreshing');
     try {
-      // Capability probe first: it decides which tabs are worth fetching.
+      /* Capability probe first: it decides which tabs are worth fetching. */
       const sys = await fetchSysInfo();
       const wantPools = caps.zfs, wantArc = caps.arc;
       const [pools, arc, smart] = await Promise.all([

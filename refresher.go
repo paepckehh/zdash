@@ -120,8 +120,11 @@ func (r *refresher) setActive(active bool) {
 		}
 	}
 	// Drop cached bodies; runtimeSleep's debug.FreeOSMemory hands the
-	// released pages back to the OS.
+	// released pages back to the OS. In-flight calls are detached too:
+	// a new session must start its own fetches instead of joining one
+	// started before the previous session ended.
 	clear(r.entries)
+	clear(r.inflight)
 }
 
 // loop refreshes all stale endpoints immediately and then on every tick,
@@ -204,7 +207,9 @@ func (r *refresher) get(ctx context.Context, key string) ([]byte, int) {
 	go func() {
 		defer func() {
 			r.mu.Lock()
-			delete(r.inflight, key)
+			if r.inflight[key] == call {
+				delete(r.inflight, key)
+			}
 			r.mu.Unlock()
 			close(call.done)
 		}()
